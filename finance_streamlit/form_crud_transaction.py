@@ -1,16 +1,18 @@
 import streamlit as st
-
+from datetime import date
 from datamodel import Mouvement
 from engines import makesession
+from finance_streamlit.common import log_success, log_failure
 from functions import get_transaction, get_comptes, get_categories, import_transaction, split_value, simple_split, \
     split_mouvement
 
 declarants = ['Vincent', 'Aurélie']
+from common import PAGE_MAIN
 
 
 def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, datebox,
                            declarant, compte, depense: float, ref, economie: bool, label: str, mois, categorie,
-                           recette: float, fait: str):
+                           recette: float, fait: str, tx_remboursement: float, date_remboursement: date):
     """Callback exécuté lors de la validation."""
     # 1. Mise à jour de l'objet (Logique métier issue de ton code)
     editable.description = description
@@ -27,6 +29,12 @@ def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, 
     editable.recette = float(recette)
     editable.fait_marquant = fait
 
+    editable.taux_remboursement = tx_remboursement
+    if date_remboursement:
+        editable.date_remboursement = date_remboursement
+        if editable.depense and editable.taux_remboursement:
+            editable.provision_recuperer = editable.depense * editable.taux_remboursement
+
     # --- VERIFICATION OF COMPLETENESS
     if editable.date is None:
         st.error('Missing Date !')
@@ -36,15 +44,20 @@ def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, 
         st.error('Missing Catégorie !')
     elif editable.mois is None:
         st.error('Missing Mois !')
+    elif (tx_remboursement > 0) and (date_remboursement is None):
+        st.error("Vous avez renseigné un taux de remboursement, mais il manque la date de l'événement")
     else:
         try:
             with makesession() as s:
                 if is_new:
                     # Case 1 : new movement
                     import_transaction(s, editable)
+                    # 3. Changement de page
+                    log_success(f"Transaction {editable} créée")
                 else:
                     # Case 2 : update
-                    print(f"Updating the record {editable}")
+                    # 3. Changement de page
+                    log_success(f"Transaction {editable} mise à jour")
                     s.add(editable)
                 # Update
                 s.flush()
@@ -52,9 +65,8 @@ def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, 
                 if not st.session_state.test_mode:
                     s.commit()
 
-            # 3. Changement de page
-            st.session_state.last_event = f'Transaction updated'
-            st.session_state.page = 'Main'
+            # Retour à la page d'origine
+            st.session_state.page = PAGE_MAIN if st.session_state.previous_page == '' else st.session_state.previous_page
 
         except ValueError:
             st.error("❌ Veuillez entrer des montants valides !")
@@ -62,22 +74,20 @@ def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, 
 
 def cb_retour_main():
     """Callback simple pour l'annulation."""
-    st.session_state.page = 'Main'
+    st.session_state.page = PAGE_MAIN if st.session_state.previous_page == '' else st.session_state.previous_page
 
 
 def cb_split_custom(index: int, splitted_values, splitted_months):
     with makesession() as session:
-        splittable = get_transaction(session, index)
-        solde = splittable.get_solde()
-        splittable_month = splittable.mois
-        simple_split(session, index, splitted_values, splitted_months)
-        status_message = f"Splitting custom transaction {index} in {len(splitted_values)} parts"
-        if not st.session_state.test_mode:
-            session.commit()
-
-    # Changement de page
-    st.session_state.last_event = f'Transaction splitted'
-    st.session_state.page = 'Main'
+        try:
+            simple_split(session, index, splitted_values, splitted_months)
+            if not st.session_state.test_mode:
+                session.commit()
+                log_success(f"Transaction {index} split in {len(splitted_values)} parts")
+                st.session_state.page = PAGE_MAIN
+        except ValueError as e:
+            log_failure(str(e))
+            st.error(e)
 
 
 def cb_split_yearly(index: int):
@@ -87,8 +97,8 @@ def cb_split_yearly(index: int):
             session.commit()
 
     # Changement de page
-    st.session_state.last_event = f'Transaction splitted in yearly mode'
-    st.session_state.page = 'Main'
+    log_success(f"Transaction {index} splitted in yearly mode")
+    st.session_state.page = PAGE_MAIN
 
 
 def edit_transaction(is_new: bool):
@@ -135,6 +145,23 @@ def edit_transaction(is_new: bool):
     compte = st.selectbox("Compte :", options=compte_list, index=compte_val)
     categorie = st.selectbox("Catégorie :", options=categorie_list, index=categorie_val)
     depense = st.text_input("Montant Dépense (€) :", value=str(depense_val))
+    # --- OPTIONAL BLOC - REMBOURSEMENT
+    with st.container(border=True):
+        col_t1, col_t2 = st.columns([3, 1])
+        with col_t1:
+            default_value_tx_remboursement = float(editable.taux_remboursement) if editable.taux_remboursement else 0.0
+            # Utilisation d'un slider ou d'un number_input pour le taux
+            tx_remboursement = st.slider('Taux de remboursement (%)', min_value=0.0, max_value=1.0, step=0.01,
+                                         value=default_value_tx_remboursement, format="percent")
+        with col_t2:
+            new_provision = round(float(editable.depense) * tx_remboursement, 2) if editable.depense else 0.0
+            st.metric("Remboursement attendu", f"{new_provision} €")
+
+        if tx_remboursement > 0:
+            date_remboursement = st.date_input("Date de l'événement", value=editable.date_remboursement)
+        else:
+            date_remboursement = None
+
     recette = st.text_input("Montant Recette (€) :", value=str(recette_val))
     economie = st.checkbox("Economie ?", value=(editable.economie == 'true'))
     datebox = st.date_input("Date : ", value=editable.date)
@@ -142,7 +169,8 @@ def edit_transaction(is_new: bool):
 
     selected_ref = st.session_state.nos_ref.index(editable.no_de_reference) if editable.no_de_reference else None
 
-    ref = st.selectbox("Numéro de référence :", index=selected_ref, options=st.session_state.nos_ref, accept_new_options=True)
+    ref = st.selectbox("Numéro de référence :", index=selected_ref, options=st.session_state.nos_ref,
+                       accept_new_options=True)
     declarant = st.selectbox("Déclarant :", options=declarants, index=None)
     fait = st.text_area("Fait marquant :", value=editable.fait_marquant,
                         help="Entrez ici le fait marquant que vous souhaitez mettre en avant")
@@ -157,7 +185,7 @@ def edit_transaction(is_new: bool):
                   type="primary",
                   on_click=cb_valider_transaction,
                   args=(editable, is_new, description, datebox, declarant, compte, float(depense), ref,
-                        economie, label, mois, categorie, float(recette), fait),
+                        economie, label, mois, categorie, float(recette), fait, tx_remboursement, date_remboursement),
                   width='stretch')
 
     with btn_ann:

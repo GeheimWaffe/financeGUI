@@ -1,6 +1,6 @@
 import datetime as dt
 from datetime import datetime, date
-from typing import List
+from typing import List, Optional
 
 from sqlalchemy import Boolean, ForeignKey, Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, relationship, mapped_column, validates
@@ -109,10 +109,8 @@ class Mouvement(Base):
             typ = 'Virement'
         else:
             typ = 'Transaction'
-        solde = self.recette if self.recette != None else 0
-        solde = solde - self.depense if self.depense != None else solde
 
-        return f'{typ} {self.description!r}, Compte : {self.compte}, Catégorie : {self.categorie}, Solde : {solde}, Provisions : {self.provision_recuperer}'
+        return f'{typ} {self.description!r}, Compte : {self.compte}, Catégorie : {self.categorie}, Solde : {self.get_solde()}, Provisions : {self.get_provision()}'
 
     @validates('mois')
     def validate_mois(self, key, value):
@@ -130,6 +128,11 @@ class Mouvement(Base):
     def get_solde(self) -> float:
         result = self.recette if self.recette else 0
         result -= self.depense if self.depense else 0
+        return float(result)
+
+    def get_provision(self) -> float:
+        result = self.provision_recuperer if self.provision_recuperer else 0
+        result -= self.provision_payer if self.provision_payer else 0
         return float(result)
 
     def get_inverted(self):
@@ -151,6 +154,26 @@ class Mouvement(Base):
             result.recette = self.depense
 
         return result
+
+
+class VDepense(Base):
+    __tablename__ = 'view_comptes'
+    __table_args__ = {'extend_existing': True, 'schema': 'dbview_schema'}
+
+    # Utilisation d'un attribut sans accent en Python, mappé sur le nom exact de la colonne SQL
+    # 'index' est supposé être la clé unique de la vue (colonne #16 int8)
+    index: Mapped[int] = mapped_column("index", primary_key=True)
+
+    date_remboursement: Mapped[Optional[date]] = mapped_column("Date remboursement", Date, nullable=True)
+    categorie: Mapped[Optional[str]] = mapped_column("Catégorie", String, nullable=True)
+    description: Mapped[Optional[str]] = mapped_column("Description", String, nullable=True)
+    depense: Mapped[float] = mapped_column("Dépense", Float, nullable=False)
+    recette: Mapped[float] = mapped_column("Recette", Float, nullable=False)
+    du_by_remboursement: Mapped[Optional[float]] = mapped_column("du_by_remboursement", Float, nullable=True)
+    recette_by_remboursement: Mapped[Optional[float]] = mapped_column("recette_by_remboursement", Float, nullable=True)
+    date_operation: Mapped[Optional[date]] = mapped_column("Date", Date, nullable=True)
+    mois: Mapped[Optional[date]] = mapped_column("Mois", Date, nullable=True)
+    organisme: Mapped[Optional[str]] = mapped_column("Organisme", String, nullable=True)
 
 
 class MapCategorie(Base):

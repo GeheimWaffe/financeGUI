@@ -5,6 +5,8 @@ from datetime import datetime, date, timedelta
 from sqlalchemy import select, func
 from engines import makesession  # Repris de tes imports précédents
 from datamodel import Job, Mouvement  # Adapte le nom du module si nécessaire
+from finance_streamlit.common import PAGE_MAIN
+from functions import read_jobs
 
 
 def rollback_job(job_id: int):
@@ -39,43 +41,6 @@ def view_log():
     st.title("📊 Historique et Logs des Jobs")
 
     # ==========================================
-    # SECTION 1 : GRAPHIQUE DES 30 DERNIERS JOURS
-    # ==========================================
-    st.subheader("Activité des 30 derniers jours (Volume de mouvements)")
-
-    date_30_days_ago = datetime.now() - timedelta(days=30)
-
-    with makesession() as session:
-        # Requête pour grouper les mouvements par jour de job
-        graph_stmt = (
-            select(
-                func.date(Job.job_timestamp).label("jour"),
-                func.count(Mouvement.index).label("nb_mouvements")  # Adapte Mouvement.id selon ton modèle
-            )
-            .join(Mouvement, Job.mouvements)
-            .where(Job.job_timestamp >= date_30_days_ago)
-            .group_by(func.date(Job.job_timestamp))
-        )
-        graph_data = session.execute(graph_stmt).all()
-
-    if graph_data:
-        df_graph = pd.DataFrame(graph_data, columns=["Jour", "Nombre de mouvements"])
-        df_graph["Jour"] = pd.to_datetime(df_graph["Jour"])
-
-        # Graphique Altair pour un rendu propre et interactif
-        chart = alt.Chart(df_graph).mark_bar(color="#4682B4").encode(
-            x=alt.X("Jour:T", title="Date de l'exécution", axis=alt.Axis(format="%d %b")),
-            y=alt.Y("Nombre de mouvements:Q", title="Mouvements créés"),
-            tooltip=["Jour", "Nombre de mouvements"]
-        ).properties(height=250)
-
-        st.altair_chart(chart, use_container_width=True)
-    else:
-        st.info("Aucun mouvement généré par des jobs au cours des 30 derniers jours.")
-
-    st.divider()
-
-    # ==========================================
     # SECTION 2 : FILTRES & TABLE DES JOBS
     # ==========================================
     st.subheader("🔍 Exploration et Rollback des Jobs")
@@ -93,35 +58,32 @@ def view_log():
 
     # Récupération des jobs dans la plage de dates choisie
     with makesession() as session:
-        # Jointure externe pour avoir le compte des mouvements, même s'il y en a 0 (ex: shutdown)
-        jobs_stmt = (
-            select(
-                Job.job_id,
-                Job.job_key,
-                Job.job_timestamp,
-                func.count(Mouvement.index).label("total_mouvements")
-            ).join(Mouvement, Job.mouvements)
-            .where(
-                func.date(Job.job_timestamp).between(start_date, end_date)
-            )
-            .group_by(Job.job_id)
-            .order_by(Job.job_timestamp.desc())
-        )
-        jobs_results = session.execute(jobs_stmt).all()
+        # Construction du DataFrame pour l'affichage
+        df_jobs = read_jobs(session, start_date, end_date)
 
-    if not jobs_results:
-        st.warning("Aucun job trouvé pour la période sélectionnée.")
-        return
+        col_mvt_valides = "Mouvements valides"
+        col_mvt_invalides = "Mouvements invalides"
 
-    # Construction du DataFrame pour l'affichage
-    df_jobs = pd.DataFrame([
-        {
-            "ID Job": r.job_id,
-            "Type de Job": r.job_key,
-            "Date d'Exécution": r.job_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-            "Mouvements impactés": r.total_mouvements
-        } for r in jobs_results
-    ])
+        # ==========================================
+        # SECTION 1 : GRAPHIQUE DES 30 DERNIERS JOURS
+        # ==========================================
+    st.subheader("Graphe de l'activité")
+
+    if len(df_jobs) > 0:
+        df_graph = df_jobs.copy()
+
+        # Graphique Altair pour un rendu propre et interactif
+        chart = alt.Chart(df_graph).mark_bar(color="#4682B4").encode(
+            x=alt.X(f"{Job.job_timestamp.name}:T", title="Date de l'exécution", axis=alt.Axis(format="%d %b")),
+            y=alt.Y(f"{col_mvt_valides}:Q", title="Mouvements créés"),
+            tooltip=[Job.job_timestamp.name, col_mvt_valides]
+        ).properties(height=250)
+
+        st.altair_chart(chart, use_container_width=True)
+    else:
+        st.info("Aucun mouvement généré par des jobs au cours des 30 derniers jours.")
+
+    st.divider()
 
     # Affichage du DataFrame avec sélection de ligne (Single-choice)
     st.write("Sélectionnez un job pour accéder aux options de gestion :")
@@ -142,18 +104,17 @@ def view_log():
     if selected_rows:
         # Récupération de l'index sélectionné
         selected_index = selected_rows[0]
-        selected_job_id = int(df_jobs.iloc[selected_index]["ID Job"])
-        selected_job_type = df_jobs.iloc[selected_index]["Type de Job"]
-        selected_mvt_count = df_jobs.iloc[selected_index]["Mouvements impactés"]
+        selected_job_id = int(df_jobs.iloc[selected_index][Job.job_id.name])
+        selected_job_type = df_jobs.iloc[selected_index][Job.job_key.name]
+        selected_mvt_count = df_jobs.iloc[selected_index][col_mvt_valides]
 
         st.write("")  # Espacement
 
         # Zone d'action contextuelle
         with st.container(border=True):
             st.markdown(f"⚠️ **Job Sélectionné : ID {selected_job_id} ({selected_job_type})**")
-            st.caption(f"Ce job contient **{selected_mvt_count}** mouvement(s) associé(s).")
+            st.caption(f"Ce job contient **{selected_mvt_count}** mouvement(s) valides associé(s).")
 
-            # Bouton de Rollback destructeur / restrictif
             if st.button("⏪ Retour Arrière (Désactiver/Supprimer)", type="primary"):
                 with st.spinner("Annulation du job en cours..."):
                     success = rollback_job(selected_job_id)

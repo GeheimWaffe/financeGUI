@@ -1,11 +1,11 @@
 import streamlit as st
 import sys
 import os
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 
 from datamodel import Mouvement
-from finance_streamlit.common import cb_set_filter
-from functions import fetch_mouvements, fetch_soldes, get_type_comptes, get_categories, get_comptes, \
+from finance_streamlit.common import cb_set_filter, log_success, PAGE_NEW_TRANSACTION, PAGE_MAIN, PAGE_EDIT_TRANSACTION
+from functions import read_mouvements, fetch_soldes, get_type_comptes, get_categories, get_comptes, \
     get_numeros_reference, get_jobs, JobMapper, deactivate_transactions, get_transaction, import_transaction, \
     apply_mass_update, get_balances
 
@@ -46,12 +46,19 @@ def color_sur_valeur(val):
 
 
 def cb_new_transaction():
-    st.session_state.page = 'New Transaction'
+    st.session_state.previous_page = PAGE_MAIN
+    st.session_state.page = PAGE_NEW_TRANSACTION
+
+
+def cb_switch_trash_bin():
+    """ Affiche les transactions dans la corbeille, ou pas"""
+    pass
 
 
 def cb_edit_transaction():
     if not st.session_state.index_mouvement is None:
-        st.session_state.page = 'Edit Transaction'
+        st.session_state.previous_page = PAGE_MAIN
+        st.session_state.page = PAGE_EDIT_TRANSACTION
 
 
 def cb_new_keyword():
@@ -69,18 +76,14 @@ def cb_invert_transaction():
             inverted = existing.get_inverted()
             import_transaction(session, inverted)
             session.commit()
-
-        st.session_state.last_event = "Transaction inverted !"
+        log_success(f"Transaction {existing} inverted !")
 
 
 def cb_deactivate_transactions(pks_to_update: list[int]):
-    print(f"Deactivation of {len(pks_to_update)} lignes")
     # deactivate the transactions
     with makesession() as s:
-        print(f'creating the session')
         deactivate_transactions(s, pks_to_update)
-    print('Transactions deactivated')
-    st.success(f"Désactivation de {len(pks_to_update)} transactions")
+    log_success(f"Désactivation de {len(pks_to_update)} transactions")
 
 
 def cb_mass_update(pks_to_update: list[int]):
@@ -99,8 +102,7 @@ def cb_mass_update(pks_to_update: list[int]):
     with makesession() as s:
         apply_mass_update(s, pks_to_update, template)
         s.commit()
-        st.success('Mass update done !')
-        st.session_state.last_event = 'Mass upate done'
+        log_success(f"Update en masse {len(pks_to_update)} transactions")
 
 
 def show_main_form():
@@ -109,8 +111,7 @@ def show_main_form():
         st.session_state.offset = 0
     if 'offset_size' not in st.session_state:
         st.session_state.offset_size = 20
-    if 'last_event' not in st.session_state:
-        st.session_state.last_event = 'Idle'
+
     st.session_state[st_label_filter] = st.session_state.global_filters['label_filter']
     st.session_state[st_empty_transactions] = st.session_state.global_filters['empty_transactions']
     st.session_state[st_categorie_filter] = st.session_state.global_filters['category']
@@ -121,7 +122,6 @@ def show_main_form():
     st.session_state[st_affectable_filter] = st.session_state.global_filters['affectable']
     st.session_state[st_economy_filter] = st.session_state.global_filters['is_courant']
     st.session_state[st_deactivated_filter] = st.session_state.global_filters['deactivated']
-
 
     # Type de comptes
     with makesession() as s:
@@ -139,9 +139,19 @@ def show_main_form():
         jobmapper.set_jobs(jobs)
 
     # --- PAGE : Main ---
-    st.subheader("Mes transactions financières")
+    # En-tête avec titre à gauche et bouton Corbeille en haut à droite
+    header_col1, header_col2 = st.columns([4, 1])
+    with header_col1:
+        st.subheader("Mes transactions financières")
+    with header_col2:
+        # Alignement vertical léger et bouton Corbeille 🗑️
+        show_trash = st.button("🗑️ Corbeille", width='stretch', key="btn_trash_view")
+        if show_trash:
+            st.session_state.global_filters['deactivated'] = not st.session_state.global_filters['deactivated']
+
     # --- BARRE DE RECHERCHE
-    search_term = st.text_input("🔍", placeholder="Rechercher une transaction...", label_visibility='hidden', key=st_label_filter,
+    search_term = st.text_input("🔍", placeholder="Rechercher une transaction...", label_visibility='hidden',
+                                key=st_label_filter,
                                 on_change=cb_set_filter, args=('label_filter', st_label_filter))
     empty_cats = st.toggle("Transactions non-catégorisées", value=False, key=st_empty_transactions,
                            on_change=cb_set_filter, args=('empty_transactions', st_empty_transactions))
@@ -200,11 +210,9 @@ def show_main_form():
 
     with col_trn:
         # Container pour la table des mouvements
-        st.subheader("Mouvements")
+        st.subheader(
+            "🗑️ Contenu de la corbeille" if st.session_state.global_filters['deactivated'] else "Mouvements Actifs")
         mouvements_container = st.container()
-
-        # Container pour le menu contextuel
-        context_menu_container = st.container()
 
         # Pagination
         p1, p2, p3 = st.columns([1, 1, 1])
@@ -227,13 +235,14 @@ def show_main_form():
         # FILTRES - récupération
         with mouvements_container:
             with makesession() as s:
-                df_data = fetch_mouvements(s, view_columns, st.session_state.offset_size, st.session_state.offset,
-                                           sort_column='index', sort_order='desc',
-                                           category_filter='' if empty_cats else cat_filter,
-                                           compte_filter=compte_filter, tag_filter=tag_filter,
-                                           search_filter=search_term, reimbursable=reimb,
-                                           affectable=affect, economy_mode=economy,
-                                           job_id=jobmapper.get_job_id(job_filter), specific_date=date_from)
+                df_data = read_mouvements(s, view_columns, st.session_state.offset_size, st.session_state.offset,
+                                          sort_column='index', sort_order='desc',
+                                          category_filter='' if empty_cats else cat_filter,
+                                          compte_filter=compte_filter, tag_filter=tag_filter,
+                                          search_filter=search_term, reimbursable=reimb,
+                                          affectable=affect, economy_mode=economy,
+                                          job_id=jobmapper.get_job_id(job_filter), specific_date=date_from,
+                                          deactivated=st.session_state.global_filters['deactivated'])
 
             # Couleur
             mvt_table = st.dataframe(
@@ -287,13 +296,14 @@ def show_main_form():
 
             st.button("Mettre à jour", type="primary", on_click=cb_mass_update, args=(pks_to_update,))
 
+    # CALCUL DES METRIQUES
+    st.metric("Solde Total", value=df_data['Solde'].sum(), format="euro")
+
     # --- STATUS BAR (FIXÉE EN BAS) ---
     st.markdown(
         f"""
         <div style="position: fixed; bottom: 0; left: 0; width: 100%; background-color: #f0f2f6; padding: 5px; text-align: center; border-top: 1px solid #ddd;">
             {"TEST MODE" if st.session_state.test_mode else "PRODUCTION"} | Offset: {st.session_state.offset} | Mode: {"Économie" if economy else "Standard"} 
-            | Row selected : {st.session_state.index_mouvement}
-            | Last event : {st.session_state.last_event}
         </div>
         """,
         unsafe_allow_html=True

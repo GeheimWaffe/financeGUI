@@ -18,7 +18,7 @@ PAGE_NEW_TRANSACTION = 'New Transaction'
 PAGE_EDIT_TRANSACTION = 'Edit Transaction'
 PAGE_NEW_PROVISION = 'New Provision'
 PAGE_LINK = 'Link'
-PAGE_SALAIRES_NEW = 'Salaires (New)'
+PAGE_REFUND = 'Refundable Expenses'
 
 background_black = "#1E293B"
 background_white = "#FFFFFF"
@@ -35,9 +35,17 @@ class DatabaseOperation:
         return f"{self.operation_time.strftime('%Y-%m-%d %H:%M:%S')}: {'✅' if self.success else '❌'} : {self.operation_description}"
 
 
+def log_success(msg: str):
+    log_operation(DatabaseOperation(datetime.now(), msg, True))
+
+
+def log_failure(msg: str):
+    log_operation(DatabaseOperation(datetime.now(), msg, False))
+
+
 def log_operation(value: DatabaseOperation):
     """ Logs an operation into the 'log' variable of the session state in streamlit"""
-    st.session_state.log += [value]
+    st.session_state.log = [value] + st.session_state.log
 
 
 def cb_set_filter(filter_name: str, widget_key: str):
@@ -52,7 +60,6 @@ def colorize_red_or_green(val: float) -> str:
 def custom_label_red_or_green(label: str, val: float) -> str:
     custom_color = colorize_red_or_green(val)
     formatted_value = f"{val:,.2f} €".replace(",", " ")
-
 
     return f"""
         <div style="

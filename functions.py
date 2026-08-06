@@ -3,14 +3,13 @@ import datetime as dt
 from datetime import date, datetime, timedelta
 from typing import Iterable
 
-import numpy as np
 import pandas as pd
-import sqlalchemy
-from sqlalchemy import Engine, select, and_, or_, not_, MetaData, Table, Column, String, func, Date, Numeric
+from sqlalchemy import Engine, select, and_, or_, not_, MetaData, Table, Column, String, func, Date, Numeric, case
 from sqlalchemy.orm import Session
 
 import engines
-from datamodel import Compte, Mouvement, Job, Categorie, MapCategorie, LabelPrettifier, MapSalaire, ViewBilansAgregation
+from datamodel import Compte, Mouvement, Job, Categorie, MapCategorie, LabelPrettifier, MapSalaire, \
+    ViewBilansAgregation, VDepense
 from dateutil import relativedelta
 
 
@@ -29,16 +28,18 @@ def get_type_comptes(s: Session) -> []:
     return result
 
 
-def fetch_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
-                     sort_order: str = 'asc',
-                     category_filter: str = None,
-                     compte_filter: str = None, month_filter: datetime.date = None,
-                     reimbursable: bool = False,
-                     affectable: bool = False, provisions: bool = False, transactions: bool = False,
-                     economy_mode: bool = False,
-                     job_id: int = 0,
-                     tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
-                     specific_date: date = None) -> pd.DataFrame:
+def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
+                    sort_order: str = 'asc',
+                    category_filter: str = None,
+                    compte_filter: str = None,
+                    month_filter: datetime.date = None,
+                    reimbursable: bool = False,
+                    affectable: bool = False, provisions: bool = False, transactions: bool = False,
+                    economy_mode: bool = False,
+                    job_id: int = 0,
+                    tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
+                    specific_date: date = None,
+                    deactivated: bool = False) -> pd.DataFrame:
     """ Utilisation de l'ORM """
     if skip_columns is None:
         skip_columns = []
@@ -47,7 +48,7 @@ def fetch_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_f
                   Mouvement.date, Mouvement.mois, Mouvement.depense, Mouvement.recette, Mouvement.provision_payer,
                   Mouvement.provision_recuperer, Mouvement.no_de_reference, Mouvement.fait_marquant,
                   Mouvement.taux_remboursement).where(
-        Mouvement.date_out_of_bound == False)
+        Mouvement.date_out_of_bound == deactivated)
 
     if search_filter:
         stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
@@ -96,6 +97,102 @@ def fetch_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_f
     df['Provision'] = df['Provision à récupérer'] - df['Provision à payer']
     if not view is None:
         df = df[view]
+
+    return df
+
+
+def read_recettes(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
+                  category_filter: str = None,
+                  month_filter: date = None) -> pd.DataFrame:
+    """ Récupère l'ensemble des recettes avec un offset """
+    stmt = select(Mouvement.index, Mouvement.organisme, Mouvement.description, Mouvement.label_utilisateur,
+                  Mouvement.categorie,
+                  Mouvement.date, Mouvement.mois, Mouvement.recette, Mouvement.date_remboursement).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.recette > 0)
+
+    if search_filter:
+        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
+                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
+    if not category_filter is None:
+        stmt = stmt.where(Mouvement.categorie == category_filter)
+    if month_filter:
+        stmt = stmt.where(Mouvement.date.between(month_filter.replace(day=1),
+                                                 month_filter.replace(day=1) + relativedelta.relativedelta(months=1)))
+    if sort_column:
+        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
+
+    # Limiting and offsetting
+    stmt = stmt.limit(offset_size).offset(offset)
+
+    # returing the result
+    df = pd.read_sql(stmt, s.connection())
+
+    # Massaging the result
+    if not view is None:
+        df = df[view]
+
+    return df
+
+
+def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd.DataFrame:
+    """
+        Récupère sous forme de DataFrame Pandas la liste des dépenses éligibles à un remboursement
+        issues de la vue 'dbview_schema.view_comptes'.
+
+        :param session: Session SQLAlchemy active connectée à la base de données.
+        :param included_all_refunded: Si False, exclut les dépenses dont le montant déjà remboursé
+                                      (recette_by_remboursement) est supérieur ou égal au montant attendu
+                                      (du_by_remboursement). Si True, inclut toutes les dépenses éligibles,
+                                      même totalement remboursées.
+
+        :returns: Un DataFrame Pandas contenant l'ensemble des attributs du modèle VDepense pour les lignes filtrées :
+            - index (int) : Identifiant unique de l'opération dans la vue.
+            - Date remboursement (date, optional) : Date effective ou estimée du remboursement.
+            - Catégorie (str, optional) : Catégorie budgétaire associée à la dépense.
+            - Dépense (float) : Montant de la dépense engagée (strictement supérieur à 0).
+            - du_by_remboursement (float, optional) : Montant théorique devant faire l'objet d'un remboursement (strictement supérieur à 0).
+            - recette_by_remboursement (float, optional) : Montant du remboursement déjà perçu à ce jour.
+            - Date (date, optional) : Date d'exécution de la dépense originale.
+            - Mois (date, optional) : Mois comptable de l'opération.
+        """
+
+    # Construction de la requête avec sélection stricte des colonnes demandées
+    stmt = select(VDepense).where(VDepense.depense > 0).where(VDepense.du_by_remboursement > 0)
+
+    if not included_all_refunded:
+        stmt = stmt.where(or_(VDepense.recette_by_remboursement.is_(None),
+                              VDepense.recette_by_remboursement < VDepense.du_by_remboursement - 0.1))
+
+    stmt = stmt.order_by(VDepense.date_operation.desc())
+
+    # Exécution de la requête via pandas.read_sql
+    df = pd.read_sql(sql=stmt, con=session.bind)
+
+    return df
+
+
+def get_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
+    """
+    Récupère l'ensemble des recettes attachées à un tuple (label, date de remboursement)
+    
+    :param s: la session
+    :param Label: Le label de la dépense parente
+    :param date de remboursement: la date de remboursement de la dépense parente 
+    :return: un dataframe avec les informations clé
+    - index de la recette
+    - Organisme
+    - Description de la transaction
+    - Recette
+    - Date de la transaction
+    - Mois de la transaction
+
+    """
+    # Construction de la requêete
+    stmt = select(VDepense.index, VDepense.organisme, VDepense.description, VDepense.recette, VDepense.date_operation,
+                  VDepense.mois).where(VDepense.recette > 0).where(VDepense.description == parent_label).where(
+        VDepense.date_remboursement == parent_date_remboursement)
+    # Exécution de la requête
+    df = pd.read_sql(sql=stmt, con=s.bind)
 
     return df
 
@@ -193,7 +290,7 @@ def get_events(s: Session, category: str = None):
 
 
 def get_transaction(session: Session, index: int) -> Mouvement:
-    return session.scalar(select(Mouvement).where(Mouvement.index == index))
+    return session.scalar(select(Mouvement).where(Mouvement.index == int(index)))
 
 
 def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, is_economie: bool, category: str,
@@ -843,13 +940,6 @@ def deactivate_transactions(s: Session, indexes: list[int]):
     s.commit()
 
 
-def deactivate_transaction(s: Session, index: int):
-    mvt = s.scalar(select(Mouvement).where(Mouvement.index == index))
-    if not mvt is None:
-        mvt.date_out_of_bound = True
-        s.commit()
-
-
 def update_transaction_category(e: Engine, index: int, cat: str, lab: str, mois: date):
     with Session(e) as session:
         mvt = session.scalar(select(Mouvement).where(Mouvement.index == index))
@@ -916,6 +1006,12 @@ def simple_split(session: Session, index: int, values: list, months: list):
 
     mvt = session.get(Mouvement, ident=index)
     if not mvt is None:
+        # Vérification que le split est correcte
+        split_total = sum(values)
+        if split_total != mvt.get_solde():
+            raise ValueError(
+                f"The total of the splitted_values : {split_total} does not match with the transaction saldo : {mvt.get_solde()}")
+
         # initier les variables
         mvt.recette_initiale = mvt.recette
         mvt.depense_initiale = mvt.depense
@@ -1117,7 +1213,7 @@ def calculate_labels(e: Engine, indexes: []) -> int:
 def find_salary_transaction(s: Session, mois: date, amount: float) -> Mouvement:
     """ Searches for a transaction with corresponding amount"""
     stmt = select(Mouvement).where(Mouvement.date >= mois - timedelta(days=7),
-                                   or_(Mouvement.recette == amount, Mouvement.recette_initiale == amount))
+                                   or_(Mouvement.recette == amount, Mouvement.recette_initiale == round(amount, 2)))
     mvt = s.scalar(stmt)
 
     return mvt
@@ -1151,6 +1247,26 @@ def get_jobs(s: Session, limit: int = 10):
     stmt = select(Job).order_by(Job.job_id.desc()).limit(limit)
     jobs = s.scalars(stmt).all()
     return jobs
+
+
+def read_jobs(s: Session, start_date: date, end_date: date) -> pd.DataFrame:
+    # Jointure externe pour avoir le compte des mouvements, même s'il y en a 0 (ex: shutdown)
+    jobs_stmt = (
+        select(
+            Job.job_id,
+            Job.job_key,
+            Job.job_timestamp,
+            func.sum(case((Mouvement.date_out_of_bound != True, 1), else_=0)).label("Mouvements valides"),
+            func.sum(case((Mouvement.date_out_of_bound == True, 1), else_=0)).label("Mouvements invalides")
+        ).join(Mouvement, Job.mouvements)
+        .where(
+            func.date(Job.job_timestamp).between(start_date, end_date)
+        )
+        .group_by(Job.job_id)
+        .order_by(Job.job_timestamp.desc())
+    )
+    jobs_results = pd.read_sql(jobs_stmt, s.connection(), parse_dates=[Job.job_timestamp.name])
+    return jobs_results
 
 
 def get_numeros_reference(s: Session, limit: int = 20):

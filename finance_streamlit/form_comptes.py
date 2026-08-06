@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 from sqlalchemy import select
 from datamodel import Compte
+from finance_streamlit.common import log_success
 from functions import get_type_comptes
 
 def manage_comptes(session):
@@ -56,6 +57,7 @@ def manage_comptes(session):
                         compte_actif=row.get("compte_actif", True)
                     )
                     session.add(nouvel_obj)
+                    log_success(f"Nouveau compte {nouvel_obj} créé")
                 else:
                     st.error("Manque un nom de compte ou un nom minuscule")
 
@@ -72,6 +74,7 @@ def manage_comptes(session):
                         obj.compte_actif = updates["compte_actif"]
                     # 'compte' et 'compte_minuscule' ne seront jamais dans 'updates'
                     # car désactivés dans l'UI
+                    log_success(f"Compte {obj} mis à jour")
 
             session.commit()
             st.success("Base de données mise à jour !")

@@ -3,8 +3,8 @@ import streamlit as st
 from datetime import date
 from datamodel import Mouvement
 from engines import makesession
-from finance_streamlit.common import log_operation, DatabaseOperation
 from functions import import_transaction, get_groups, get_categorized_provisions, makesession, spread_over_year
+from common import log_success, log_failure
 
 import pandas as pd
 import datetime
@@ -174,8 +174,7 @@ def cb_valider_transaction(datebox: date, is_courant: bool):
 
                         # IMPORT de la transaction valide
                         import_transaction(s, editable)
-                        log_operation(
-                            DatabaseOperation(datetime.datetime.now(), f"Insertion of Mouvement : {editable}", True))
+                        log_success(f"Insertion of Mouvement : {editable}")
 
             except ValueError:
                 st.error("❌ Veuillez entrer des montants valides !")
@@ -188,10 +187,6 @@ def cb_valider_transaction(datebox: date, is_courant: bool):
 
         # Suppression du dataframe stocké dans la session
         st.session_state[key_provision_dataframe] = None
-
-        # 3. Changement de page
-        st.toast('Provisions created !')
-        st.session_state.last_event = f'Transaction updated'
 
 
 def create_provision(is_courant: bool):

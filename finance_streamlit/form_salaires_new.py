@@ -1,3 +1,4 @@
+from ctypes import cast
 from datetime import date
 import streamlit as st
 import pandas as pd
@@ -6,6 +7,7 @@ from sqlalchemy.orm import Session
 
 # Adaptations des imports selon la structure de ton projet
 from datamodel import Declarant, SalaireNew, SalairePostes, SalaireComponents
+from functions import find_salary_transaction
 
 
 # =============================================================================
@@ -239,16 +241,48 @@ def render_salaires_page(session: Session):
                 if cells:
                     row_index = cells[0][0]
                     # retrieving the category and saving to cache
-                    selected_month = df_salaires.iloc[row_index]['Mois']
+                    selected_month = date.fromisoformat(df_salaires.iloc[row_index]['Mois'] + '-01')
                     selected_salaire_id = int(df_salaires.iloc[row_index]['ID'])
+                    selected_amount = float(df_salaires.iloc[row_index]['Total (€)'])
 
-                    st.markdown("---")  # Petite ligne de séparation visuelle
+                # --- IMPORT DU SALAIRE ---
+                st.divider()
+                if selected_salaire_id is not None:
+                    # Recherche de la transaction via SQLAlchemy
+                    salary = find_salary_transaction(session, selected_month, float(selected_amount))
 
-                # --- SECTION DE GAUCHE (Suite) ---
-                # (Juste après le bloc d'écoute de la sélection de cellules)
+                    # Mise à jour du message de statut selon ton ancienne logique
+                    if salary is None:
+                        status_msg = f"❌ Aucun mouvement trouvé, import impossible. Amount : {selected_amount}, Mois : {selected_month}"
+                    elif salary.recette_initiale is not None:
+                        status_msg = f"✅ Déjà importé (Index: {salary.index})"
+                    else:
+                        status_msg = f"✨ Prêt : {salary.description} ({salary.date})"
 
-                st.markdown("---")  # Petite ligne de séparation visuelle
+                    # 4. Affichage du statut et des boutons
+                    st.info(f"**Statut :** {status_msg}")
 
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        if st.button("Simulate", disabled=(salary is None), use_container_width=True):
+                            if salary.recette_initiale is None:
+                                create_salaries(session, salary.index, selected_month, True)
+                                st.toast("Simulation effectuée", icon="🧪")
+                            else:
+                                st.warning("Import déjà fait")
+
+                    with col2:
+                        if st.button("Import Selected", type="primary", disabled=(salary is None),
+                                     use_container_width=True):
+                            if salary.recette_initiale is None:
+                                create_salaries(session, salary.index, selected_month, False)
+                                st.success("Import réussi !")
+                                return True
+                            else:
+                                st.warning("Import déjà fait")
+
+                # --- SUPPRESSION DU SALAIRE ---
+                st.divider()
                 if selected_salaire_id is not None:
                     st.warning(f"👉 Salaire sélectionné pour suppression : **{selected_month}**")
 
@@ -277,7 +311,7 @@ def render_salaires_page(session: Session):
                     st.button("🗑️ Supprimer ce salaire", disabled=True, use_container_width=True,
                               help="Sélectionnez un salaire dans le tableau ci-dessus pour le supprimer.")
 
-    # --- SECTION DE DROITE : DEUX TABS (EDITION & CRÉATION) ---
+    # --- SECTION DE DROITE : TROIS TABS (EDITION & CRÉATION & GRAPHIQUE) ---
     with right_col:
         tab_edition, tab_creation, tab_chart = st.tabs(["✏️ Édition", "➕ Création", "📊 Graphique"])
 

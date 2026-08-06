@@ -19,10 +19,10 @@ import pandas as pd
 # Imports from data model
 # New
 from datamodel import Mouvement, MapCategorie, Classifier
-from functions import get_comptes, get_type_comptes, fetch_mouvements, get_groups, get_categorized_provisions, \
+from functions import get_comptes, get_type_comptes, read_mouvements, get_groups, get_categorized_provisions, \
     import_transaction, get_categories, get_events, get_transaction, get_yearly_realise, get_groups_of_category, \
     get_solde, get_remaining_provisioned_expenses, close_provision, create_salaries, \
-    save_capital_reimbursements, get_provisions_for_month, deactivate_transactions, deactivate_transaction, \
+    save_capital_reimbursements, get_provisions_for_month, deactivate_transactions, \
     apply_mass_update, import_keyword, get_matching_keywords, get_keywords, simple_split, split_mouvement, split_number, \
     get_balances, calculate_labels, find_salary_transaction, get_salary_candidates, get_jobs, get_numeros_reference, \
     save_map_categorie, identify_gaps, fetch_soldes, JobMapper, split_value, get_salaries
@@ -44,9 +44,9 @@ def makesession() -> Session:
 def fetch_provisions(view: Iterable, offset_size: int, category_filter: str, month_filter: datetime.date,
                      economy_mode: bool) -> pd.DataFrame:
     with makesession() as s:
-        df = fetch_mouvements(s, view=view, offset_size=offset_size, offset=0, category_filter=category_filter,
-                              month_filter=month_filter,
-                              provisions=True, economy_mode=economy_mode)
+        df = read_mouvements(s, view=view, offset_size=offset_size, offset=0, category_filter=category_filter,
+                             month_filter=month_filter,
+                             provisions=True, economy_mode=economy_mode)
     df = df[["index", "Description", "Provision"]]
     return df
 
@@ -376,8 +376,8 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
         df_groups = get_categorized_provisions(s, category_filter=categorie, month=mois, number_months=1,
                                                economy_mode=economy_mode)
         df_groups.sort_values('Group', inplace=True)
-        df = fetch_mouvements(s, view=None, offset_size=offset_size, category_filter=categorie, month_filter=mois,
-                              economy_mode=economy_mode)
+        df = read_mouvements(s, view=None, offset_size=offset_size, category_filter=categorie, month_filter=mois,
+                             economy_mode=economy_mode)
         # Retrieve the patterns (a dataframe with classes and patterns
         patterns = get_groups(s)
 
@@ -450,7 +450,7 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
         elif event == "-DELETE-":
             # identify the deleted provision
             if index >= 0:
-                deactivate_transaction(engine, index)
+                deactivate_transactions(engine, [index])
                 update_values = True
         elif event == "-VALIDER-":
             try:
@@ -494,9 +494,9 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
                                                        economy_mode=economy_mode)
                 df_groups.sort_values('Group', inplace=True)
 
-                df = fetch_mouvements(s, view=None, offset_size=offset_size, category_filter=categorie,
-                                      month_filter=mois,
-                                      economy_mode=economy_mode)
+                df = read_mouvements(s, view=None, offset_size=offset_size, category_filter=categorie,
+                                     month_filter=mois,
+                                     economy_mode=economy_mode)
             df = categorize_provisions(df, patterns)
             window['-PROVISIONS-'].update(df.values.tolist())
             window['-GROUPS-'].update(df_groups.values.tolist())
@@ -1445,8 +1445,8 @@ def form_faits_marquants():
     ##################
     current_month = datetime.date.today().replace(day=1)
     with makesession() as s:
-        df = fetch_mouvements(s, ['Date', 'Fait marquant'], offset_size=100, month_filter=current_month,
-                              faits_marquants=True)
+        df = read_mouvements(s, ['Date', 'Fait marquant'], offset_size=100, month_filter=current_month,
+                             faits_marquants=True)
 
     ########
     # Layout
@@ -1485,8 +1485,8 @@ def form_faits_marquants():
 
         if update_values:
             with makesession() as s:
-                df = fetch_mouvements(s, ['Date', 'Fait marquant'], offset_size=100, month_filter=current_month,
-                                      faits_marquants=True)
+                df = read_mouvements(s, ['Date', 'Fait marquant'], offset_size=100, month_filter=current_month,
+                                     faits_marquants=True)
             window['-FM-'].update(values=df.values.tolist())
             window['-MOIS-'].update(value=f"Mois : {current_month.strftime('%Y-%m-%d')}")
 
@@ -1617,9 +1617,9 @@ def form_manage_keywords():
             if test_key:
                 offset_size = int(values['-LIMIT-']) if values['-LIMIT-'] else 1
                 with makesession() as s:
-                    mvt_test_df = fetch_mouvements(s, mvt_columns, offset_size=offset_size, offset=0,
-                                                   search_filter=test_key,
-                                                   transactions=True, sort_column='Date', sort_order='desc')
+                    mvt_test_df = read_mouvements(s, mvt_columns, offset_size=offset_size, offset=0,
+                                                  search_filter=test_key,
+                                                  transactions=True, sort_column='Date', sort_order='desc')
                 window['-SAMPLES-'].update(values=mvt_test_df[mvt_columns].values.tolist())
         elif event == 'Count Gaps':
             if form_state == st_selected:
@@ -1671,7 +1671,7 @@ def form_main():
 
     with makesession() as s:
         # mouvements
-        df = fetch_mouvements(s, view=view_columns, offset_size=offset_size, sort_column="index", sort_order="desc")
+        df = read_mouvements(s, view=view_columns, offset_size=offset_size, sort_column="index", sort_order="desc")
         # Soldes bancaires
         soldes = fetch_soldes(s, selected_type)
 
@@ -1683,7 +1683,7 @@ def form_main():
         # type de comptes
         ctypes = get_type_comptes(s)
         # Numéros de référence
-        nos_ref = get_numeros_reference(s, 20)
+        nos_ref = get_numeros_reference(s, 200)
 
     # balasnces
     balances = fetch_balances()
@@ -1989,12 +1989,12 @@ def form_main():
             update_values = True
         if update_values:
             with makesession() as s:
-                df = fetch_mouvements(s, view=view_columns, offset_size=offset_size, offset=offset,
-                                      search_filter=desc_filter,
-                                      sort_column=sort_column, sort_order="desc", category_filter=category_filter,
-                                      compte_filter=compte_filter, reimbursable=reimbursable_filter,
-                                      affectable=affectable_filter, economy_mode=economy_mode, job_id=job_filter,
-                                      tag_filter=tag_filter)
+                df = read_mouvements(s, view=view_columns, offset_size=offset_size, offset=offset,
+                                     search_filter=desc_filter,
+                                     sort_column=sort_column, sort_order="desc", category_filter=category_filter,
+                                     compte_filter=compte_filter, reimbursable=reimbursable_filter,
+                                     affectable=affectable_filter, economy_mode=economy_mode, job_id=job_filter,
+                                     tag_filter=tag_filter)
                 soldes = fetch_soldes(s, selected_type)
 
             window["-MVTS-"].update(values=df.values.tolist())

@@ -6,8 +6,6 @@ lorsque je fais un mass update dans le formulaire Main
 ### Catégorie :ajouter un flag de désactivation
 - rajouter le champ dans la base
 
-###
-
 ### Initialiser des provisions annuelles
 - changer le form crud_provisions
 Il ne faut pas quitter lorsque je fais un update. 

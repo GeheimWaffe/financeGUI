@@ -25,7 +25,6 @@ def cb_valider_transaction(editable: Mouvement, taux: float, provision: float, d
             s.commit()
 
     # 3. Changement de page
-    st.session_state.last_event = f'Transaction updated'
     st.session_state.page = 'Main'
 
 

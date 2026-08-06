@@ -2,7 +2,8 @@ import streamlit as st
 import pandas as pd
 from sqlalchemy import select
 from datamodel import Categorie
-from functions import fetch_mouvements
+from finance_streamlit.common import log_success
+from functions import read_mouvements
 
 
 def manage_categories(session):
@@ -63,6 +64,7 @@ def manage_categories(session):
                         provision_type=type
                     )
                     session.add(nouvel_obj)
+                    log_success(f"Nouvelle catégorie {nouvel_obj} créée")
                 else:
                     st.error("Manque un nom, un groupe ou un ordre")
 
@@ -79,7 +81,7 @@ def manage_categories(session):
                         obj.categorie_order = updates[Categorie.categorie_order.name]
                     if Categorie.provision_type.name in updates:
                         obj[Categorie.provision_type.name] = updates[Categorie.provision_type.name]
-
+                    log_success(f"Catégorie {obj} mise à jour")
             session.commit()
             st.success("Base de données mise à jour !")
             st.rerun()
@@ -91,9 +93,9 @@ def manage_categories(session):
     # --- CHECK IF CATEGORY HAS TRANSACTIONS
     category = st.selectbox("Test a category", options=df_current[Categorie.categorie.name].tolist(), index=None)
     if category:
-        mvts = fetch_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
-                                offset_size=20, offset=0, category_filter=category,sort_column='Date',
-                                sort_order='desc')
+        mvts = read_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
+                               offset_size=20, offset=0, category_filter=category, sort_column='Date',
+                               sort_order='desc')
         if len(mvts) > 0:
             st.dataframe(mvts, width='stretch', hide_index=True)
         else:

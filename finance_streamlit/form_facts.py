@@ -1,16 +1,16 @@
 import streamlit as st
 import datetime
 from dateutil.relativedelta import relativedelta
+# Importez vos fonctions backend ici
+from engines import makesession
+from functions import read_mouvements
+from common import custom_label_month
 
 
 def show_facts():
     """Formulaire dédié à l'affichage des faits marquants (Portage Streamlit)"""
     st.title("📊 Faits Marquants")
     st.divider()
-
-    # Importez vos fonctions backend ici
-    from engines import makesession
-    from functions import fetch_mouvements
 
     # 1. Initialisation des variables d'état (Session State)
     if 'current_month_facts' not in st.session_state:
@@ -24,17 +24,15 @@ def show_facts():
         st.session_state.current_month_facts += relativedelta(months=1)
 
     # Zone de navigation (équivalent du header PySimpleGUI)
-    col_date, col_prev, col_next, _ = st.columns([3, 1, 1, 5])
+    st.markdown(custom_label_month(st.session_state.current_month_facts), unsafe_allow_html=True)
 
-    with col_date:
-        mois_str = st.session_state.current_month_facts.strftime('%Y-%m-%d')
-        st.subheader(f"Mois : :blue[{mois_str}]")
+    col_prev, col_next, _ = st.columns([1, 1, 5])
 
     with col_prev:
-        st.button("Mois Précédent", on_click=cb_previous_month, width='stretch')
+        st.button("M-1️", icon="⏮️", on_click=cb_previous_month, width='stretch')
 
     with col_next:
-        st.button("Mois Suivant", on_click=cb_next_month, width='stretch')
+        st.button("M+1", icon="⏭️", on_click=cb_next_month, width='stretch')
 
     st.divider()
 
@@ -42,7 +40,7 @@ def show_facts():
     # On récupère les données basées sur l'état actuel de session_state
     try:
         with makesession() as s:
-            df = fetch_mouvements(
+            df = read_mouvements(
                 s,
                 ['Date', 'Label utilisateur', 'Fait marquant'],
                 offset_size=100,
@@ -62,7 +60,7 @@ def show_facts():
                 }
             )
         else:
-            st.info(f"Aucun fait marquant enregistré pour le mois de {mois_str}.")
+            st.info(f"Aucun fait marquant enregistré pour le mois de {st.session_state.current_month_facts}.")
 
     except Exception as e:
         st.error(f"Erreur lors de la récupération des données : {e}")

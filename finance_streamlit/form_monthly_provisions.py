@@ -1,10 +1,10 @@
 import streamlit as st
-from datetime import date, timedelta
+from datetime import timedelta
 import plotly.express as px
 
 from finance_gui.__main__ import categorize_provisions
 from functions import get_provisions_for_month, makesession, get_categorized_provisions, \
-    fetch_mouvements, get_groups, close_provision, get_categories, calculate_over_under
+    read_mouvements, get_groups, close_provision, get_categories, calculate_over_under
 from datamodel import Classifier
 from common import PAGE_MAIN, custom_label_red_or_green, custom_label_month
 from datetime import date
@@ -88,7 +88,7 @@ def show_monthly_provisions():
 
     # --- EN-TETE DE PAGES
     # Barre de menus
-    col_previous, col_next, col_provision_type, col_mode, col_whitespace = st.columns([1, 1,  2, 2, 5], vertical_alignment='center')
+    col_previous, col_next, col_provision_type, col_mode, col_only_warnings, col_whitespace = st.columns([1, 1,  2, 2, 2, 5], vertical_alignment='center')
 
 
     with col_previous:
@@ -102,6 +102,9 @@ def show_monthly_provisions():
 
     with col_mode:
         is_courant = st.toggle("Courant / Economie", value=True, key=key_is_courant, on_change=cb_is_courant)
+
+    with col_only_warnings:
+        is_only_warning = st.toggle("Only Warnings", value=False)
 
     st.divider()
 
@@ -139,6 +142,9 @@ def show_monthly_provisions():
             ['Catégorie Groupe', 'Catégorie', 'Recette', 'Recette Provisionnée', 'Recette Reste']]
         directed_provisions = calculate_over_under(directed_provisions, 'Recette', 'Recette Provisionnée', 'Check')
 
+    if is_only_warning:
+        directed_provisions = directed_provisions[directed_provisions["Check"] == "⚠️"]
+
     # Debug
     # print('Directed_provisions : on différencie suivant que ce sont des dépenses ou des recettes')
     # print(directed_provisions)
@@ -161,16 +167,16 @@ def show_monthly_provisions():
     if cells:
         row_index = cells[0][0]
         # retrieving the category and saving to cache
-        category = provisions.iloc[row_index]['Catégorie']
+        category = directed_provisions.iloc[row_index]['Catégorie']
         st.session_state.global_filters['category'] = category
 
         # Calculating the remainder
         if is_depense:
-            remainder = provisions.iloc[row_index]['Dépense Reste']
-            st.session_state.current_consumption = provisions.iloc[row_index]['Dépense Provisionnée']
+            remainder = directed_provisions.iloc[row_index]['Dépense Reste']
+            st.session_state.current_consumption = directed_provisions.iloc[row_index]['Dépense Provisionnée']
         else:
-            remainder = provisions.iloc[row_index]['Recette Reste']
-            st.session_state.current_consumption = provisions.iloc[row_index]['Recette Provisionnée']
+            remainder = directed_provisions.iloc[row_index]['Recette Reste']
+            st.session_state.current_consumption = directed_provisions.iloc[row_index]['Recette Provisionnée']
 
         with col_provisions:
             st.success(f"Catégorie {category} selected. Reste : {remainder} €")
@@ -185,9 +191,9 @@ def show_monthly_provisions():
                                                    economy_mode=not is_courant)
             df_groups.sort_values('Group', inplace=True)
 
-            df = fetch_mouvements(s, view=None, offset_size=20, category_filter=category,
-                                  month_filter=st.session_state.current_month,
-                                  economy_mode=not is_courant)
+            df = read_mouvements(s, view=None, offset_size=20, category_filter=category,
+                                 month_filter=st.session_state.current_month,
+                                 economy_mode=not is_courant)
             # Retrieve the patterns (a dataframe with classes and patterns)
             patterns = get_groups(s)
 

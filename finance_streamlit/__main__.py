@@ -11,17 +11,17 @@ if parent_dir not in sys.path:
 
 from finance_streamlit.common import PAGE_MAIN, PAGE_DASHBOARD, PAGE_MONTHLY_PROVISIONS, PAGE_YEARLY_PROVISIONS, \
     PAGE_SALARIES, PAGE_PATTERN_CHECK, PAGE_MAPS, PAGE_FACTS, PAGE_COMPTES, PAGE_CATEGORIES, PAGE_JOBS, PAGE_IMPOTS, \
-    PAGE_NEW_TRANSACTION, PAGE_EDIT_TRANSACTION, PAGE_NEW_PROVISION, PAGE_LINK, PAGE_SALAIRES_NEW
+    PAGE_NEW_TRANSACTION, PAGE_EDIT_TRANSACTION, PAGE_NEW_PROVISION, PAGE_LINK, PAGE_REFUND
 
 from engines import makesession
 from finance_streamlit.form_jobs import view_log
 from finance_streamlit.form_comptes import manage_comptes
 from finance_streamlit.form_categories import manage_categories
 from finance_streamlit.form_facts import show_facts
+from finance_streamlit.form_refund_tracker import show_refund_tracker
 from finance_streamlit.form_maps import manage_maps
 from finance_streamlit.form_monthly_provisions import show_monthly_provisions
 from finance_streamlit.form_pattern_check import show_pattern_check
-from finance_streamlit.form_salaries import manage_salaries
 from finance_streamlit.form_yearly_provisions import show_yearly_provisions
 from finance_streamlit.form_dashboard import show_dashboard
 from finance_streamlit.form_link import manage_links
@@ -43,7 +43,8 @@ if 'global_filters' not in st.session_state:
                                        "reimbursable": False,
                                        "affectable": False,
                                        "deactivated": False,
-                                       "empty_transactions": False}
+                                       "empty_transactions": False,
+                                       "deactivated": False}
 
 # --- NAVIGATION PRINCIPALE ---
 if 'page' not in st.session_state:
@@ -74,11 +75,14 @@ with st.sidebar:
     if st.button(PAGE_YEARLY_PROVISIONS, width='stretch'):
         st.session_state.page = PAGE_YEARLY_PROVISIONS
 
+    if st.button(PAGE_REFUND, width='stretch'):
+        st.session_state.page = PAGE_REFUND
+
     if st.button(PAGE_SALARIES, width='stretch'):
         st.session_state.page = PAGE_SALARIES
 
-    if st.button(PAGE_PATTERN_CHECK, width='stretch'):
-        st.session_state.page = PAGE_PATTERN_CHECK
+    if st.button(PAGE_IMPOTS, width='stretch'):
+        st.session_state.page = PAGE_IMPOTS
 
     if st.button(PAGE_MAPS, width='stretch'):
         st.session_state.page = PAGE_MAPS
@@ -94,12 +98,6 @@ with st.sidebar:
 
     if st.button(PAGE_JOBS, width='stretch'):
         st.session_state.page = PAGE_JOBS
-
-    if st.button(PAGE_IMPOTS, width='stretch'):
-        st.session_state.page = PAGE_IMPOTS
-
-    if st.button(PAGE_SALAIRES_NEW, width='stretch'):
-        st.session_state.page = PAGE_SALAIRES_NEW
 
     st.divider()
 
@@ -122,9 +120,8 @@ if st.session_state.page == PAGE_MONTHLY_PROVISIONS:
 if st.session_state.page == PAGE_YEARLY_PROVISIONS:
     show_yearly_provisions()
 if st.session_state.page == PAGE_SALARIES:
-    # show_salaries()
     with makesession() as session:
-        manage_salaries(session)
+        render_salaires_page(session)
 if st.session_state.page == PAGE_PATTERN_CHECK:
     show_pattern_check()
 if st.session_state.page == PAGE_MAPS:
@@ -150,6 +147,16 @@ if st.session_state.page == PAGE_JOBS:
     view_log()
 if st.session_state.page == PAGE_IMPOTS:
     view_gestion_impots()
-if st.session_state.page == PAGE_SALAIRES_NEW:
+if st.session_state.page == PAGE_REFUND:
     with makesession() as session:
-        render_salaires_page(session)
+        show_refund_tracker(session)
+
+#--------------------------------------
+# SECTION STANDARD : AFFICHAGE DES LOGS
+#--------------------------------------
+# Affichage du log
+st.divider()
+if len(st.session_state.log) > 0:
+    with st.status("Opérations réalisées en base    : ", expanded=True):
+        for l in st.session_state.log:
+            st.write(l)

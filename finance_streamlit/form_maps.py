@@ -2,9 +2,8 @@ import streamlit as st
 import pandas as pd
 from sqlalchemy import select
 from datamodel import MapCategorie
-from functions import find_active_maps, fetch_mouvements, get_categories
-from common import DatabaseOperation
-from datetime import datetime
+from finance_streamlit.common import log_success, log_failure
+from functions import find_active_maps, read_mouvements, get_categories
 
 
 def manage_maps(session):
@@ -82,25 +81,16 @@ def manage_maps(session):
         }
     )
 
-    # Affichage du log
-    if len(st.session_state.log) > 0:
-        with st.status("Bilan des opérations : ", expanded=True):
-            for l in st.session_state.log:
-                st.write(l)
-
     # 3. Logique de sauvegarde
     if st.button("Enregistrer les modifications", type="primary"):
         state = st.session_state.editor_maps
-        # reinit the log
-        st.session_state.log = []
 
         try:
             # --- AJOUTS (Ici on récupère bien le minuscule saisi) ---
             added = state.get("added_rows", [])
             if len(added) > 0:
-                st.session_state.log += [DatabaseOperation(operation_time=datetime.now(),
-                                                           operation_description=f"🔍 {len(state.get('added_rows', []))} nouvelles lignes créées. Analyse... ",
-                                                           success=True)]
+                log_success(f"🔍 {len(state.get('added_rows', []))} nouvelles lignes créées. Analyse... ")
+
             for row in added:
                 nouvel_obj = MapCategorie(
                     keyword=row.get(MapCategorie.keyword.name),
@@ -115,21 +105,15 @@ def manage_maps(session):
                 conflicting_maps = find_active_maps(session, nouvel_obj.keyword)
                 if len(conflicting_maps) == 0:
                     session.add(nouvel_obj)
-                    st.session_state.log += [DatabaseOperation(operation_time=datetime.now(),
-                                                               operation_description=f"Map Categorie créée : {nouvel_obj}",
-                                                               success=True)]
+                    log_success(f"Map Categorie créée : {nouvel_obj}")
                 else:
-                    st.session_state.log += [DatabaseOperation(operation_time=datetime.now(),
-                                                               operation_description=f"the map {nouvel_obj} is in conflict with {len(conflicting_maps)} other maps",
-                                                               success=False)]
+                    log_failure(f"the map {nouvel_obj} is in conflict with {len(conflicting_maps)} other maps")
 
             # --- MODIFICATIONS (Seuls le groupe et l'ordre seront mis à jour) ---
             updated = state.get("edited_rows", {})
             if len(updated) > 0:
-                st.session_state.log += [DatabaseOperation(operation_time=datetime.now(),
-                                                           operation_description=f"🔍{len(state.get('edited_rows', []))} lignes mises à jour. Analyse...",
-                                                           success=True)
-                                         ]
+                log_success(f"🔍{len(state.get('edited_rows', []))} lignes mises à jour. Analyse...")
+
             for index_pos, updates in state.get("edited_rows", {}).items():
                 nom_pk = df_current.iloc[index_pos][MapCategorie.keyword.name]
                 obj: MapCategorie = session.get(MapCategorie, nom_pk)
@@ -165,14 +149,9 @@ def manage_maps(session):
                             obj.employeur = updates[MapCategorie.employeur.name]
                         if MapCategorie.inactif.name in updates:
                             obj.inactif = updates[MapCategorie.inactif.name]
-                        st.session_state.log += [DatabaseOperation(operation_time=datetime.now(),
-                                              operation_description=f"Map '{obj}' updated",
-                                              success=True)]
+                        log_success(f"Map '{obj}' updated")
                     else:
-                        st.session_state.log += [
-                            DatabaseOperation(operation_time=datetime.now(),
-                                              operation_description=f"The map {nom_pk} is conflicting with others. maps found : {', '.join([k.keyword for k in conflicting_maps])}",
-                                              success=False)]
+                        log_failure(f"The map {nom_pk} is conflicting with others. maps found : {', '.join([k.keyword for k in conflicting_maps])}")
 
             if not st.session_state.test_mode:
                 session.commit()
@@ -183,9 +162,9 @@ def manage_maps(session):
             st.error(f"Erreur : {e}")
 
     if st.button("Test the map", type='secondary'):
-        mvts = fetch_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
-                                offset_size=20, offset=0, search_filter=search_term, sort_column='Date',
-                                sort_order='desc')
+        mvts = read_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
+                               offset_size=20, offset=0, search_filter=search_term, sort_column='Date',
+                               sort_order='desc')
         mvts = mvts.loc[mvts['Solde'] != 0]
         if len(mvts) > 0:
             st.dataframe(mvts, width='stretch', hide_index=True)
