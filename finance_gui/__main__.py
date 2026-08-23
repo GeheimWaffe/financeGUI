@@ -13,22 +13,22 @@ import matplotlib.pyplot as plt
 from interests import generate_payment_schedule
 from graphs import GraphSolde
 
-import engines
+import database
 import pandas as pd
 
 # Imports from data model
 # New
 from datamodel import Mouvement, MapCategorie, Classifier
 from functions import get_comptes, get_type_comptes, read_mouvements, get_groups, get_categorized_provisions, \
-    import_transaction, get_categories, get_events, get_transaction, get_yearly_realise, get_groups_of_category, \
+    insert_mouvement, get_categories, get_events, get_transaction, get_yearly_realise, get_groups_of_category, \
     get_solde, get_remaining_provisioned_expenses, close_provision, create_salaries, \
-    save_capital_reimbursements, get_provisions_for_month, deactivate_transactions, \
-    apply_mass_update, import_keyword, get_matching_keywords, get_keywords, simple_split, split_mouvement, split_number, \
+    save_capital_reimbursements, get_provisions_for_month, deactivate_mouvement, \
+    update_mouvements, import_keyword, get_matching_keywords, get_keywords, simple_split, split_mouvement, split_number, \
     get_balances, calculate_labels, find_salary_transaction, get_salary_candidates, get_jobs, get_numeros_reference, \
-    save_map_categorie, identify_gaps, fetch_soldes, JobMapper, split_value, get_salaries
+    save_map_categorie, identify_gaps, read_soldes, JobMapper, split_value, get_salaries
 
 # Connexion à la base de données PostgreSQL
-engine = engines.get_pgfin_engine()
+engine = database.get_pgfin_engine()
 
 # Standard parameters
 default_police = 'Calibri'
@@ -38,7 +38,7 @@ declarants = ['Vincent', 'Aurélie']
 
 
 def makesession() -> Session:
-    return Session(engines.get_pgfin_engine())
+    return Session(database.get_pgfin_engine())
 
 
 def fetch_provisions(view: Iterable, offset_size: int, category_filter: str, month_filter: datetime.date,
@@ -450,7 +450,7 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
         elif event == "-DELETE-":
             # identify the deleted provision
             if index >= 0:
-                deactivate_transactions(engine, [index])
+                deactivate_mouvement(engine, [index])
                 update_values = True
         elif event == "-VALIDER-":
             try:
@@ -479,8 +479,7 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
 
                     # save item
                     with makesession() as s:
-                        import_transaction(s, item)
-                        s.commit()
+                        insert_mouvement(s, item)
                 update_values = True
             except ValueError:
                 sg.popup_error(f"Error {ValueError}. ❌ Veuillez entrer des montants valides !", font=("Calibri", 12),
@@ -965,9 +964,7 @@ def form_manage_yearly_provisions():
                 # Save
                 with makesession() as s:
                     for p in provisions:
-                        import_transaction(s, p)
-                        s.flush()
-                        s.commit()
+                        insert_mouvement(s, p)
 
                 status_message = "Save successfull"
             else:
@@ -1006,11 +1003,6 @@ def form_manage_yearly_provisions():
             update_values = False
 
     window.close()
-
-    # TODO : pour une catégorie et une année donnée, récupérer toutes les transactions, classifier
-    # puis extraire la liste distincte des groupes pour peupler un combobox
-    # TODO : introduire un filtre économie versus courant
-    # TODO : implémenter le comportement où, sur sélection d'un groupe, il déclenche un refresh pour filtrer la catégorie
 
 
 def form_manage_monthly_provisions():
@@ -1118,8 +1110,7 @@ def form_manage_monthly_provisions():
             if not new_provision is None:
                 # save to the database
                 with makesession() as s:
-                    import_transaction(s, new_provision)
-                    s.commit()
+                    insert_mouvement(s, new_provision)
                 # update the values
                 update_values = True
 
@@ -1673,7 +1664,7 @@ def form_main():
         # mouvements
         df = read_mouvements(s, view=view_columns, offset_size=offset_size, sort_column="index", sort_order="desc")
         # Soldes bancaires
-        soldes = fetch_soldes(s, selected_type)
+        soldes = read_soldes(s, selected_type)
 
         # Jobs
         jobs = get_jobs(s, 20)
@@ -1852,8 +1843,7 @@ def form_main():
 
             if not data is None:
                 with makesession() as s:
-                    import_transaction(s, data)
-                    s.commit()
+                    insert_mouvement(s, data)
                 status_message = f"Transaction créée"
                 update_values = True
         elif event == "Invert":
@@ -1861,8 +1851,7 @@ def form_main():
                 with makesession() as session:
                     existing = get_transaction(session, index)
                     inverted = existing.get_inverted()
-                    import_transaction(session, inverted)
-                    session.commit()
+                    insert_mouvement(session, inverted)
 
                 # update the values
                 update_values = True
@@ -1908,7 +1897,7 @@ def form_main():
                 template = form_update_transactions(indexes, nos_ref)
                 if not template is None:
                     with makesession() as session:
-                        apply_mass_update(session, indexes, template)
+                        update_mouvements(session, indexes, template)
                         session.commit()
                     if not template.no_de_reference in nos_ref:
                         nos_ref = [template.no_de_reference] + nos_ref
@@ -1968,7 +1957,7 @@ def form_main():
             else:
                 indexes = df.iloc[selected_rows, 0].values.tolist()
                 with makesession() as s:
-                    deactivate_transactions(s, indexes)
+                    deactivate_mouvement(s, indexes)
                     s.commit()
                 status_message = f"Transactions deactivated : {str(len(indexes))}"
                 update_values = True
@@ -1995,7 +1984,7 @@ def form_main():
                                      compte_filter=compte_filter, reimbursable=reimbursable_filter,
                                      affectable=affectable_filter, economy_mode=economy_mode, job_id=job_filter,
                                      tag_filter=tag_filter)
-                soldes = fetch_soldes(s, selected_type)
+                soldes = read_soldes(s, selected_type)
 
             window["-MVTS-"].update(values=df.values.tolist())
             window["-SOLDES-"].update(values=soldes.values.tolist())

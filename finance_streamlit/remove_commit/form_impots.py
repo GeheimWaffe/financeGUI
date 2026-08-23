@@ -3,7 +3,7 @@ from sqlalchemy import select
 from datetime import date
 import plotly.express as px
 import pandas as pd
-from engines import makesession  # Repris de tes imports précédents
+from database import makesession  # Repris de tes imports précédents
 from datamodel import Impot  # La classe ORM générée juste avant
 
 
@@ -65,7 +65,7 @@ def view_gestion_impots():
                     fig.update_xaxes(showgrid=False, dtick=1)
                     fig.update_yaxes(showgrid=False)
 
-                    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+                    st.plotly_chart(fig, width='stretch', config={'displayModeBar': False})
 
     # 1. Sélection de l'année (Filtre principal)
     current_year = date.today().year
@@ -202,11 +202,11 @@ def view_gestion_impots():
         btn_valider, btn_annuler, _ = st.columns([1, 1, 2])
 
         with btn_valider:
-            submit = st.form_submit_button("Sauvegarder ✅", type="primary", use_container_width=True)
+            submit = st.form_submit_button("Sauvegarder ✅", type="primary", width='stretch')
 
         with btn_annuler:
             # st.form_submit_button est requis pour capturer un clic dans un formulaire, même pour annuler
-            cancel = st.form_submit_button("Annuler ❌", use_container_width=True)
+            cancel = st.form_submit_button("Annuler ❌", width='stretch')
 
         # 5. Logique de traitement après clic
         if submit:

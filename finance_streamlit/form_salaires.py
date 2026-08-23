@@ -20,6 +20,7 @@ def db_delete_salaire(session: Session, id_salaire: int):
     if salaire:
         session.delete(salaire)
         session.commit()
+        #TODO : remove commit
 
 
 def db_get_declarants(session: Session) -> list[Declarant]:
@@ -76,6 +77,7 @@ def db_update_salaire_components(session: Session, df_edited: pd.DataFrame):
         if comp:
             comp.valeur = float(row["Valeur (€)"])
     session.commit()
+    # TODO : remove commit
 
 
 def db_get_postes_for_copy(session: Session, id_salaire_source: int) -> pd.DataFrame:
@@ -128,6 +130,8 @@ def db_create_full_salaire(session: Session, id_declarant: int, mois: date, entr
             lignes_inserees += 1
 
     session.commit()
+    # TODO : remove commit
+
     return lignes_inserees
 
 
@@ -171,13 +175,15 @@ def render_salaires_page(session: Session):
         with tab_md_declarant:
             st.write("Gestion des Déclarants (Ajouter/Modifier directement dans le tableau)")
             df_decl = pd.read_sql_query(select(Declarant.id_declarant, Declarant.declarant), session.bind)
-            edited_decl = st.data_editor(df_decl, num_rows="dynamic", key="editor_md_decl", use_container_width=True)
+            edited_decl = st.data_editor(df_decl, num_rows="dynamic", key="editor_md_decl", width='stretch')
             if st.button("Enregistrer Déclarants"):
                 # Logique rapide de synchro ORM (Exemple simplifié pour l'exercice)
                 for _, row in edited_decl.iterrows():
                     if pd.isna(row["id_declarant"]):
                         session.add(Declarant(declarant=row["declarant"]))
                 session.commit()
+                # TODO : remove commit
+
                 st.success("Déclarants mis à jour !")
                 st.rerun()
 
@@ -185,7 +191,7 @@ def render_salaires_page(session: Session):
             st.write("Gestion des Postes de Salaire")
             df_pst = pd.read_sql_query(select(SalairePostes.id_poste, SalairePostes.poste, SalairePostes.poste_groupe),
                                        session.bind)
-            edited_pst = st.data_editor(df_pst, num_rows="dynamic", key="editor_md_postes", use_container_width=True)
+            edited_pst = st.data_editor(df_pst, num_rows="dynamic", key="editor_md_postes", width='stretch')
             if st.button("Enregistrer Postes"):
                 for _, row in edited_pst.iterrows():
                     if pd.isna(row["id_poste"]):
@@ -229,7 +235,7 @@ def render_salaires_page(session: Session):
             dt_salaire = st.dataframe(
                 df_salaires.style.format({"Total (€)": "{:,.2f} €"}),
                 hide_index=True,
-                use_container_width=True,
+                width='stretch',
                 on_select='rerun',
                 selection_mode='single-cell'
             )
@@ -264,7 +270,7 @@ def render_salaires_page(session: Session):
 
                     col1, col2 = st.columns(2)
                     with col1:
-                        if st.button("Simulate", disabled=(salary is None), use_container_width=True):
+                        if st.button("Simulate", disabled=(salary is None), width='stretch'):
                             if salary.recette_initiale is None:
                                 create_salaries(session, salary.index, selected_month, True)
                                 st.toast("Simulation effectuée", icon="🧪")
@@ -273,7 +279,7 @@ def render_salaires_page(session: Session):
 
                     with col2:
                         if st.button("Import Selected", type="primary", disabled=(salary is None),
-                                     use_container_width=True):
+                                     width='stretch'):
                             if salary.recette_initiale is None:
                                 create_salaries(session, salary.index, selected_month, False)
                                 st.success("Import réussi !")
@@ -287,7 +293,7 @@ def render_salaires_page(session: Session):
                     st.warning(f"👉 Salaire sélectionné pour suppression : **{selected_month}**")
 
                     # Utilisation d'un bouton de confirmation pour éviter les erreurs de manipulation
-                    if st.button("🗑️ Supprimer ce salaire", type="secondary", use_container_width=True):
+                    if st.button("🗑️ Supprimer ce salaire", type="secondary", width='stretch'):
                         st.session_state.confirm_delete = True
 
                     # Si l'utilisateur a cliqué sur Supprimer, on affiche la confirmation finale
@@ -297,18 +303,18 @@ def render_salaires_page(session: Session):
 
                         col_conf_oui, col_conf_non = st.columns(2)
                         with col_conf_oui:
-                            if st.button("🔴 Oui, supprimer", type="primary", use_container_width=True):
+                            if st.button("🔴 Oui, supprimer", type="primary", width='stretch'):
                                 db_delete_salaire(session, selected_salaire_id)
                                 st.toast("Salaire supprimé avec succès !", icon="🗑️")
                                 st.session_state.confirm_delete = False
                                 st.rerun()
                         with col_conf_non:
-                            if st.button("Annuler", use_container_width=True):
+                            if st.button("Annuler", width='stretch'):
                                 st.session_state.confirm_delete = False
                                 st.rerun()
                 else:
                     # Bouton désactivé si aucune ligne n'est sélectionnée
-                    st.button("🗑️ Supprimer ce salaire", disabled=True, use_container_width=True,
+                    st.button("🗑️ Supprimer ce salaire", disabled=True, width='stretch',
                               help="Sélectionnez un salaire dans le tableau ci-dessus pour le supprimer.")
 
     # --- SECTION DE DROITE : TROIS TABS (EDITION & CRÉATION & GRAPHIQUE) ---
@@ -329,7 +335,7 @@ def render_salaires_page(session: Session):
                     disabled=["ID Component", "Poste", "Groupe"],  # On verrouille la structure
                     column_config={"ID Component": None},
                     hide_index=True,
-                    use_container_width=True,
+                    width='stretch',
                     key=f"editor_edit_{selected_salaire_id}"
                 )
 
@@ -410,7 +416,7 @@ def render_salaires_page(session: Session):
                     column_config=config_colonnes,
                     hide_index=True,
                     num_rows="dynamic",
-                    use_container_width=True,
+                    width='stretch',
                     key="editor_creation_salaires"
                 )
 
@@ -470,7 +476,7 @@ def render_salaires_page(session: Session):
                     df_chart_ready = df_chart_ready.iloc[0:nb_mois]
 
                     # Affichage du Bar Chart natif de Streamlit
-                    st.bar_chart(df_chart_ready, use_container_width=True)
+                    st.bar_chart(df_chart_ready, width='stretch')
 
                     # Optionnel : Petit récapitulatif textuel en-dessous
                     salaire_moyen = df_chart_ready["Total (€)"].mean()

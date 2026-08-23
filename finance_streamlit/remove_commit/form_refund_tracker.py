@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 import pandas as pd
 from datamodel import VDepense, Mouvement
 from finance_streamlit.common import PAGE_REFUND, PAGE_EDIT_TRANSACTION, log_success
-from functions import get_refundable_expenses, get_attached_expenses, read_recettes, apply_mass_update, get_transaction
+from functions import get_refundable_expenses, get_attached_expenses, read_recettes, update_mouvements, get_transaction
 from datetime import date
 import plotly.express as px
 import plotly.graph_objects as go
@@ -15,6 +15,7 @@ def cb_edit_transaction():
     st.session_state.page = PAGE_EDIT_TRANSACTION
 
 
+@st.fragment
 def render_refund_rates(recettes_by_organisme: pd.DataFrame, col_recette: str, col_organisme: str, restant_du: float):
     """
     Affiche deux graphiques côte à côte.
@@ -82,7 +83,7 @@ def render_refund_rates(recettes_by_organisme: pd.DataFrame, col_recette: str, c
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
         )
 
-        st.plotly_chart(fig_left, use_container_width=True)
+        st.plotly_chart(fig_left, width='stretch')
 
     # --- 3. GRAPHIQUE DE DROITE : RÉPARTITION PAR ORGANISME + RESTANT DÛ ---
     with col_droite:
@@ -121,10 +122,11 @@ def render_refund_rates(recettes_by_organisme: pd.DataFrame, col_recette: str, c
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
         )
 
-        st.plotly_chart(fig_right, use_container_width=True)
+        st.plotly_chart(fig_right, width='stretch')
 
 
-def render_attach_form(session: Session, parent_label: str, parent_date_remboursement: date, parent_category: str):
+def render_attach_form(session: Session, parent_label: str, parent_date_remboursement: date, parent_category: str,
+                       parent_mois: date):
     """
     Génère un module composé de :
     - deux composants de recherche : un textbox (Filtrer par description), un sélecteur de date (Filtrer par mois)
@@ -161,9 +163,11 @@ def render_attach_form(session: Session, parent_label: str, parent_date_rembours
     # --- 2. LECTURE ET FILTRAGE DES DONNÉES ---
     # Colonnes strictement requises pour l'affichage
     target_columns = [Mouvement.index.name, Mouvement.organisme.name, Mouvement.description.name,
-                      Mouvement.label_utilisateur.name, Mouvement.date_remboursement.name, Mouvement.recette.name]
+                      Mouvement.label_utilisateur.name, Mouvement.date_remboursement.name, Mouvement.mois.name,
+                      Mouvement.recette.name]
 
-    df_recettes = read_recettes(session, view=target_columns, offset_size=30, offset=0, search_filter=filter_description,
+    df_recettes = read_recettes(session, view=target_columns, offset_size=30, offset=0,
+                                search_filter=filter_description,
                                 month_filter=filter_month, category_filter=parent_category)
 
     if toggle_orphans:
@@ -174,12 +178,12 @@ def render_attach_form(session: Session, parent_label: str, parent_date_rembours
         return
     # --- 3. AFFICHAGE DU DATAFRAME (SINGLE-CELL SELECTION) ---
     event = st.dataframe(
-        df_recettes,
+        df_recettes[target_columns],
         column_config={
             Mouvement.recette.name: st.column_config.NumberColumn("Montant Recette", format="%.2f €"),
         },
         hide_index=True,
-        use_container_width=True,
+        width='stretch',
         on_select="rerun",
         selection_mode="single-cell",
     )
@@ -195,12 +199,14 @@ def render_attach_form(session: Session, parent_label: str, parent_date_rembours
         st.markdown("---")
         st.markdown(f"##### 🎯 Transaction prête pour le rattachement (ID #{selected_id})")
 
-        if st.button("🔗 Attacher la transaction", type="primary", use_container_width=True):
-            template = Mouvement()
-            template.label_utilisateur = parent_label
-            template.date_remboursement = parent_date_remboursement
-            apply_mass_update(session, [selected_id], template)
-            session.commit()
+        if st.button("🔗 Attacher la transaction", type="primary", width='stretch'):
+            # Construire le dictionnaire des propriétés
+            key_values = {
+                Mouvement.label_utilisateur.key: parent_label,
+                Mouvement.date_remboursement.key: parent_date_remboursement,
+                Mouvement.mois.key: parent_mois
+            }
+            update_mouvements(session, [selected_id], key_values, not st.session_state.test_mode)
             log_success(f"La transaction #{selected_id} a été dûment rattachée à la dépense, Milord !")
             st.rerun()
 
@@ -277,6 +283,7 @@ def show_refund_tracker(session: Session) -> None:
     df_display = df[[
         VDepense.index.name,
         VDepense.date_operation.name,
+        VDepense.mois.name,
         VDepense.categorie.name,
         VDepense.description.name,
         VDepense.depense.name,
@@ -308,7 +315,7 @@ def show_refund_tracker(session: Session) -> None:
                                                                           format="DD/MM/YYYY"),
         },
         hide_index=True,
-        use_container_width=True,
+        width='stretch',
         on_select="rerun",
         selection_mode="single-cell"
     )
@@ -322,6 +329,8 @@ def show_refund_tracker(session: Session) -> None:
         parent_label = df_display.iloc[selected_idx][VDepense.description.name]
         parent_date_remboursement = df_display.iloc[selected_idx][VDepense.date_remboursement.name]
         parent_category = df_display.iloc[selected_idx][VDepense.categorie.name]
+        parent_mois = df_display.iloc[selected_idx][VDepense.mois.name]
+
         # Calcul du restant dû
         restant_du = df_display.iloc[selected_idx][VDepense.du_by_remboursement.name] - df_display.iloc[selected_idx][
             VDepense.recette_by_remboursement.name]
@@ -353,15 +362,16 @@ def show_refund_tracker(session: Session) -> None:
                     VDepense.recette.name: st.column_config.NumberColumn("Recette", format="%.2f €"),
                 },
                 hide_index=True,
-                use_container_width=True,
+                width='stretch',
                 on_select="rerun",
                 selection_mode="single-cell"
             )
 
             attached_cells = attached.selection["cells"]
             if attached_cells:
-                attached_idx = cells[0][0]
-                transact = get_transaction(session,int(attached_transactions_df.iloc[attached_idx]["index"]))
+                attached_idx = attached_cells[0][0]
+                print(attached_idx)
+                transact = get_transaction(session, int(attached_transactions_df.iloc[attached_idx]["index"]))
                 if st.button('Détacher Transaction', type="primary"):
                     transact.date_remboursement = None
                     transact.label_utilisateur = transact.description
@@ -371,4 +381,4 @@ def show_refund_tracker(session: Session) -> None:
                     st.rerun()
 
         with tab_new:
-            render_attach_form(session, parent_label, parent_date_remboursement, parent_category)
+            render_attach_form(session, parent_label, parent_date_remboursement, parent_category, parent_mois)

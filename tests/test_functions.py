@@ -2,7 +2,7 @@ from unittest import TestCase
 from sqlalchemy.orm import Session
 
 from datamodel import ViewBilansAgregation
-from engines import get_pgfin_engine
+from database import get_pgfin_engine
 
 from functions import get_yearly_realise, get_groups_of_category, get_grouped_transactions, get_grouped_transactions, \
     find_salary_transaction, create_salaries, get_categorized_provisions, spread_over_year, calculate_over_under

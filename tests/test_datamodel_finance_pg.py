@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from datamodel import LabelPrettifier, ViewBilansAgregation, Mouvement
 from functions import get_categorized_provisions, get_events, get_solde, get_salaries, get_max_number, get_balances, \
     get_jobs, get_numeros_reference
-from engines import get_pgfin_engine
+from database import get_pgfin_engine
 from datetime import date, timedelta
 
 

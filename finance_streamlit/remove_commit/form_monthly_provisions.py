@@ -41,6 +41,7 @@ def cb_next_month():
 def cb_save_group():
     pattern = st.session_state.mp_pattern
     group = st.session_state.mp_group
+    #TODO déplacer cette méthode dans les fonctions
     cl = Classifier(patterns=pattern, classes=group)
     with makesession() as s:
         s.add(cl)

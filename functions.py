@@ -5,676 +5,37 @@ from typing import Iterable
 
 import pandas as pd
 from sqlalchemy import Engine, select, and_, or_, not_, MetaData, Table, Column, String, func, Date, Numeric, case
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-import engines
+import database
 from datamodel import Compte, Mouvement, Job, Categorie, MapCategorie, LabelPrettifier, MapSalaire, \
     ViewBilansAgregation, VDepense
 from dateutil import relativedelta
 
-
-def get_comptes(s: Session):
-    """ Returns a list of accounts (class Compte)
-
-    :returns:a list of objects of type Compte"""
-    result = s.scalars(select(Compte).order_by(Compte.compte)).all()
-
-    return result
-
-
-def get_type_comptes(s: Session) -> []:
-    """ returns the various compte types"""
-    result = s.scalars(select(Compte.compte_type.distinct())).all()
-    return result
-
-
-def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
-                    sort_order: str = 'asc',
-                    category_filter: str = None,
-                    compte_filter: str = None,
-                    month_filter: datetime.date = None,
-                    reimbursable: bool = False,
-                    affectable: bool = False, provisions: bool = False, transactions: bool = False,
-                    economy_mode: bool = False,
-                    job_id: int = 0,
-                    tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
-                    specific_date: date = None,
-                    deactivated: bool = False) -> pd.DataFrame:
-    """ Utilisation de l'ORM """
-    if skip_columns is None:
-        skip_columns = []
-    stmt = select(Mouvement.index, Mouvement.description, Mouvement.label_utilisateur, Mouvement.categorie,
-                  Mouvement.compte,
-                  Mouvement.date, Mouvement.mois, Mouvement.depense, Mouvement.recette, Mouvement.provision_payer,
-                  Mouvement.provision_recuperer, Mouvement.no_de_reference, Mouvement.fait_marquant,
-                  Mouvement.taux_remboursement).where(
-        Mouvement.date_out_of_bound == deactivated)
-
-    if search_filter:
-        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
-                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
-    if not category_filter is None:
-        stmt = stmt.where(Mouvement.categorie == category_filter)
-    if not compte_filter is None:
-        stmt = stmt.where(Mouvement.compte == compte_filter)
-    if economy_mode:
-        stmt = stmt.where(Mouvement.economie == 'true')
-    if reimbursable:
-        stmt = stmt.where(and_(Mouvement.depense > 0,
-                               or_(Mouvement.taux_remboursement == None, Mouvement.label_utilisateur == None,
-                                   Mouvement.date_remboursement == None)))
-    if affectable:
-        stmt = stmt.where(
-            and_(Mouvement.recette > 0, or_(Mouvement.label_utilisateur == None, Mouvement.date_remboursement == None)))
-    if provisions:
-        stmt = stmt.where(not_(and_(Mouvement.provision_payer == None, Mouvement.provision_recuperer == None)))
-    if transactions:
-        stmt = stmt.where(or_(Mouvement.depense != 0, Mouvement.recette != 0))
-    if month_filter:
-        stmt = stmt.where(Mouvement.mois == month_filter)
-    if job_id > 0:
-        stmt = stmt.where(Mouvement.job_id == job_id)
-    if tag_filter:
-        stmt = stmt.where(Mouvement.no_de_reference == tag_filter)
-    if faits_marquants:
-        stmt = stmt.where(Mouvement.fait_marquant != None)
-    if specific_date:
-        stmt = stmt.where(Mouvement.date == specific_date)
-    if sort_column:
-        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
-
-    # Limiting and offsetting
-    stmt = stmt.limit(offset_size).offset(offset)
-
-    # returing the result
-    df = pd.read_sql(stmt, s.connection())
-
-    # Massaging the result
-    df.fillna(
-        value={'Recette': 0, 'Dépense': 0, 'Taux remboursement': 0, 'Provision à payer': 0, 'Provision à récupérer': 0},
-        inplace=True)
-    df['Solde'] = df['Recette'] - df['Dépense']
-    df['Provision'] = df['Provision à récupérer'] - df['Provision à payer']
-    if not view is None:
-        df = df[view]
-
-    return df
-
-
-def read_recettes(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
-                  category_filter: str = None,
-                  month_filter: date = None) -> pd.DataFrame:
-    """ Récupère l'ensemble des recettes avec un offset """
-    stmt = select(Mouvement.index, Mouvement.organisme, Mouvement.description, Mouvement.label_utilisateur,
-                  Mouvement.categorie,
-                  Mouvement.date, Mouvement.mois, Mouvement.recette, Mouvement.date_remboursement).where(
-        Mouvement.date_out_of_bound == False).where(Mouvement.recette > 0)
-
-    if search_filter:
-        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
-                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
-    if not category_filter is None:
-        stmt = stmt.where(Mouvement.categorie == category_filter)
-    if month_filter:
-        stmt = stmt.where(Mouvement.date.between(month_filter.replace(day=1),
-                                                 month_filter.replace(day=1) + relativedelta.relativedelta(months=1)))
-    if sort_column:
-        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
-
-    # Limiting and offsetting
-    stmt = stmt.limit(offset_size).offset(offset)
-
-    # returing the result
-    df = pd.read_sql(stmt, s.connection())
-
-    # Massaging the result
-    if not view is None:
-        df = df[view]
-
-    return df
-
-
-def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd.DataFrame:
-    """
-        Récupère sous forme de DataFrame Pandas la liste des dépenses éligibles à un remboursement
-        issues de la vue 'dbview_schema.view_comptes'.
-
-        :param session: Session SQLAlchemy active connectée à la base de données.
-        :param included_all_refunded: Si False, exclut les dépenses dont le montant déjà remboursé
-                                      (recette_by_remboursement) est supérieur ou égal au montant attendu
-                                      (du_by_remboursement). Si True, inclut toutes les dépenses éligibles,
-                                      même totalement remboursées.
-
-        :returns: Un DataFrame Pandas contenant l'ensemble des attributs du modèle VDepense pour les lignes filtrées :
-            - index (int) : Identifiant unique de l'opération dans la vue.
-            - Date remboursement (date, optional) : Date effective ou estimée du remboursement.
-            - Catégorie (str, optional) : Catégorie budgétaire associée à la dépense.
-            - Dépense (float) : Montant de la dépense engagée (strictement supérieur à 0).
-            - du_by_remboursement (float, optional) : Montant théorique devant faire l'objet d'un remboursement (strictement supérieur à 0).
-            - recette_by_remboursement (float, optional) : Montant du remboursement déjà perçu à ce jour.
-            - Date (date, optional) : Date d'exécution de la dépense originale.
-            - Mois (date, optional) : Mois comptable de l'opération.
-        """
-
-    # Construction de la requête avec sélection stricte des colonnes demandées
-    stmt = select(VDepense).where(VDepense.depense > 0).where(VDepense.du_by_remboursement > 0)
-
-    if not included_all_refunded:
-        stmt = stmt.where(or_(VDepense.recette_by_remboursement.is_(None),
-                              VDepense.recette_by_remboursement < VDepense.du_by_remboursement - 0.1))
-
-    stmt = stmt.order_by(VDepense.date_operation.desc())
-
-    # Exécution de la requête via pandas.read_sql
-    df = pd.read_sql(sql=stmt, con=session.bind)
-
-    return df
-
-
-def get_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
-    """
-    Récupère l'ensemble des recettes attachées à un tuple (label, date de remboursement)
-    
-    :param s: la session
-    :param Label: Le label de la dépense parente
-    :param date de remboursement: la date de remboursement de la dépense parente 
-    :return: un dataframe avec les informations clé
-    - index de la recette
-    - Organisme
-    - Description de la transaction
-    - Recette
-    - Date de la transaction
-    - Mois de la transaction
-
-    """
-    # Construction de la requêete
-    stmt = select(VDepense.index, VDepense.organisme, VDepense.description, VDepense.recette, VDepense.date_operation,
-                  VDepense.mois).where(VDepense.recette > 0).where(VDepense.description == parent_label).where(
-        VDepense.date_remboursement == parent_date_remboursement)
-    # Exécution de la requête
-    df = pd.read_sql(sql=stmt, con=s.bind)
-
-    return df
-
-
-def get_groups(s: Session) -> pd.DataFrame:
-    """ Returns a dataframe with two columns : patterns, and classes"""
-    # Selection of the patterns
-    metadata_obj = MetaData()
-    classes = Table('classifiers', metadata_obj,
-                    Column('patterns', String),
-                    Column('classes', String),
-                    schema='public')
-    stmt = select(classes).order_by(classes.c['classes'])
-    df_classes = pd.read_sql(stmt, s.connection())
-    return df_classes
-
-
-def get_categorized_provisions(s: Session, category_filter: str, month: date, number_months: int,
-                               economy_mode: bool) -> pd.DataFrame:
-    """ This function calculates, for a given category, the total expenses and recipes, comparing between actual and forecast
-
-    :returns: A dataframe with following columns :
-    - Group
-    - Année (int)
-    - Mois (int)
-    - Provision à payer
-    - Dépense
-    - Provision à récupérer
-    - Recette
-    - Δ Dépense
-     - Δ Recette"""
-    end_month = month + relativedelta.relativedelta(months=number_months)
-    str_economy = 'true' if economy_mode else 'false'
-    stmt = select(Mouvement.description, Mouvement.depense, Mouvement.provision_payer, Mouvement.recette,
-                  Mouvement.provision_recuperer, Mouvement.mois).where(Mouvement.date_out_of_bound == False,
-                                                                       Mouvement.categorie == category_filter,
-                                                                       Mouvement.mois >= month,
-                                                                       Mouvement.mois < end_month,
-                                                                       Mouvement.economie == str_economy)
-
-    df_classes = get_groups(s)
-
-    # reading the dataframe
-    df = pd.read_sql(stmt, s.connection(), parse_dates='Mois')
-
-    # Classifying
-    df['Group'] = df['Description'].apply(classify, classification_matrix=df_classes.values)
-
-    # Grouping
-    df = df.drop(['Description', 'Mois'], axis=1).groupby(['Group', df['Mois'].dt.month], as_index=False).sum()
-
-    # Calculating differences
-    df['Δ Dépense'] = df['Provision à payer'] - df['Dépense']
-    df['Δ Recette'] = df['Recette'] - df['Provision à récupérer']
-    # Rounding
-    df = df.round(2)
-    # returning the result
-    return df
-
-
-def import_transaction(session: Session, mvt: Mouvement):
-    """ Generates a transaction"""
-    print(f'Importing transaction {mvt}')
-    # retrieve the last valid number
-    max_number = get_max_number(session)
-    # create a job
-    job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
-    # assign the movement
-    mvt.job = job
-    # add the metadata
-    mvt.no = max_number
-    mvt.date_insertion = date.today()
-    session.add(mvt)
-    print(f'Transaction generated')
-
-
-def get_categories(s: Session):
-    """ Returns a list of categories (class Catégorie)
-
-    :returns:a list of object of type Catégorie"""
-    return s.scalars(select(Categorie).order_by(Categorie.categorie)).all()
-
-
-def get_events(s: Session, category: str = None):
-    """ returns a tuple of headers, data, for use in a dataframe"""
-    stmt = select(Mouvement.date_remboursement, Mouvement.label_utilisateur,
-                  func.sum(Mouvement.depense).label("Dépense"),
-                  func.sum(Mouvement.recette).label("Recette")).where(
-        and_(Mouvement.date_remboursement != None, Mouvement.categorie == category,
-             Mouvement.date_out_of_bound == False)).group_by(
-        Mouvement.date_remboursement, Mouvement.label_utilisateur).order_by(
-        Mouvement.date_remboursement.desc()).limit(50)
-
-    return pd.read_sql(stmt, s.connection())
-
-
-def get_transaction(session: Session, index: int) -> Mouvement:
-    return session.scalar(select(Mouvement).where(Mouvement.index == int(index)))
-
-
-def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, is_economie: bool, category: str,
-                       annee: int,
-                       group: str = None) -> pd.DataFrame:
-    # récupérer les mouvements
-    stmt = select(Mouvement.mois, Mouvement.description, Mouvement.depense, Mouvement.recette,
-                  Mouvement.provision_payer.label('Dépense Provisionnée'),
-                  Mouvement.provision_recuperer.label('Recette Provisionnée')).where(
-        Mouvement.date_out_of_bound == False).where(Mouvement.categorie == category).where(
-        Mouvement.mois.between(date(annee, 1, 1), date(annee, 12, 1)))
-    if is_economie:
-        stmt = stmt.where(Mouvement.economie == 'true')
-
-    df = pd.read_sql(stmt, session.connection())
-    # récupérer les classes
-    classes = get_groups(session)
-
-    # classifier
-    df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
-
-    # If a group is specified, filter
-    if not group is None:
-        df = df.loc[df['Classe'] == group]
-
-    # Aggregate
-    if is_provision:
-        df = df.groupby(['Mois'], as_index=False)[
-            ['Dépense Provisionnée' if is_depense else 'Recette Provisionnée']].sum().round(2)
-    else:
-        df = df.groupby(['Mois'], as_index=False)[['Dépense' if is_depense else 'Recette']].sum().round(2)
-
-    return df
-
-
-def get_groups_of_category(session: Session, category: str, annee: int,
-                           group: str = None) -> pd.DataFrame:
-    # récupérer les mouvements
-    stmt = select(Mouvement.description.distinct()).where(
-        Mouvement.date_out_of_bound == False).where(Mouvement.categorie == category).where(
-        Mouvement.mois.between(date(annee, 1, 1), date(annee, 12, 1)))
-    df = pd.read_sql(stmt, session.connection())
-    # récupérer les classes
-    classes = get_groups(session)
-
-    # classifier
-    df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
-
-    df = df[['Classe']].drop_duplicates()
-
-    return df
-
-
-def get_solde(s: Session, compte: str, period_begin: date, period_end: date) -> pd.DataFrame:
-    """ calculates the running saldo"""
-    stmt = select(Mouvement.date, Mouvement.depense, Mouvement.recette).where(Mouvement.compte == compte).where(
-        Mouvement.date_out_of_bound == False)
-    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
-
-    # Transformation
-    df = df.fillna(0)
-    df['Solde'] = df['Recette'] - df['Dépense']
-    df = df.groupby('Date')[['Solde']].sum()
-    df = df.loc[df.index.date <= period_end]
-    df = df.sort_index()
-    df['Cumul'] = df['Solde'].cumsum()
-    df = df.loc[df.index.date >= period_begin]
-    # rounding
-    df = df.round(2)
-
-    # extra date
-    df['Jour'] = df.index.date
-
-    # End
-    return df[['Jour', 'Solde', 'Cumul']].sort_index(ascending=True)
-
-
-def get_grouped_transactions(s: Session, compte_type: str, period_begin: date, period_end: date) -> pd.DataFrame:
-    """ calculates the running saldo for all accounts"""
-    # --- STEP 1 : calculates the starting saldos
-    stmt = select(Mouvement.compte, Mouvement.depense, Mouvement.recette).join(
-        Compte).where(
-        Mouvement.date_out_of_bound == False).where(Mouvement.date < period_begin).where(
-        Compte.compte_type == compte_type).where(Compte.compte_actif == True)
-    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
-
-    # aggregate
-    df = df.groupby(['Compte'])[['Dépense', 'Recette']].sum().fillna(0).round(2)
-    df['Solde'] = df['Recette'] - df['Dépense']
-    df = df.drop(columns=['Dépense', 'Recette'])
-    df = df.reset_index()
-    df['Date'] = period_begin
-
-    # 2. Création de la plage de dates complète
-    all_dates = pd.date_range(start=period_begin, end=period_end, freq='D')
-
-    # Création d'un MultiIndex complet
-    full_index = pd.MultiIndex.from_product(
-        [df['Compte'].unique(), all_dates],
-        names=['Compte', 'Date']
-    )
-
-    # 4. On réindexe le dataframe
-    # On met d'abord l'index sur Compte et Date, puis on réindexe avec le complet
-    df_exploded = (
-        df.set_index(['Compte', 'Date'])
-        .reindex(full_index)
-        .sort_index()
-    )
-
-    # 5. REMPLISSAGE (La partie magique)
-    # On groupe par compte pour ne pas mélanger les soldes, et on remplit vers le bas
-    df_exploded['Solde'] = df_exploded.groupby(level='Compte')['Solde'].ffill().fillna(0)
-
-    #  --- STEP 2 : calculates the variations in the period ---
-    stmt = select(Mouvement.compte, Mouvement.date, Mouvement.depense, Mouvement.recette).join(
-        Compte).where(
-        Mouvement.date_out_of_bound == False).where(Mouvement.date >= period_begin).where(
-        Mouvement.date <= period_end).where(
-        Compte.compte_type == compte_type)
-    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
-
-    # aggregate
-    df = df.groupby(['Compte', 'Date'])[['Dépense', 'Recette']].sum().fillna(0).round(2).sort_index()
-    df['Delta'] = pd.to_numeric(df['Recette'] - df['Dépense'])
-    df['Cumul'] = df.groupby(level='Compte')['Delta'].cumsum()
-    df = df.drop(columns=['Dépense', 'Recette', 'Delta'])
-
-    # --- STEP 3 : join the saldos and the variations ---
-    df_all = df_exploded.join(df)
-    df_all['Cumul'] = df_all.groupby(level='Compte')['Cumul'].ffill().fillna(0)
-
-    # --- END : calculation
-    df_all['Solde'] = df_all['Solde'] + df_all['Cumul']
-
-    return df_all
-
-
-def fetch_soldes(s: Session, compte_type: str) -> pd.DataFrame:
-    """ Récupère les soldes des comptes courants"""
-    """ Returns the current accounts"""
-    metadata_obj = MetaData()
-    soldes = Table('view_solde_actuel',
-                   metadata_obj,
-                   Column('Compte', String),
-                   Column('Type Compte', String),
-                   Column('Date', Date),
-                   Column('Solde Compte Actuel', Numeric),
-                   schema='dbview_schema'
-                   )
-
-    values = pd.read_sql(select(soldes.c["Compte"], soldes.c["Date"], soldes.c["Solde Compte Actuel"]).where(
-        soldes.c['Type Compte'] == compte_type), s.connection())
-
-    return values
-
-
-def get_salaries(s: Session, mois: date = None) -> list:
-    """ calls the salaries and provides a list of values"""
-    metadata_obj = MetaData()
-    salaires = Table('view_salaires_nets',
-                     metadata_obj,
-                     Column('mois', Date),
-                     Column('salaire_net', Numeric),
-                     Column('prime_net', Numeric),
-                     Column('impot_salaire', Numeric),
-                     Column('impot_prime', Numeric),
-                     Column('logement', Numeric),
-                     Column('autre', Numeric),
-                     Column('total', Numeric),
-                     schema='dbview_schema')
-
-    if mois == None:
-        return pd.read_sql(select(salaires), s.connection(), parse_dates='mois')
-    else:
-        return pd.read_sql(select(salaires).where(salaires.c['mois'] == mois), s.connection(), parse_dates='mois')
-
-
-def get_max_number(s: Session) -> int:
-    result = s.scalar(select(Mouvement.no).order_by(Mouvement.no.desc()))
-    return int(result)
-
-
-def get_remaining_provisioned_expenses(s: Session):
-    """ function to get an ordered list of remaining provisioned expenses
-    :returns: set of tuples (Mois, Catégorie, Dépenses Courante Provisionnée Non Epuisée)"""
-    metadata_obj = MetaData()
-    remaining_table = Table('view_bilans_agregation',
-                            metadata_obj,
-                            Column('Mois', Date),
-                            Column('Catégorie', String),
-                            Column('Dépense Courante Provisionnée non épuisée', Numeric),
-                            Column('Recette Economisée Provisionnée restante', Numeric),
-                            schema='dbview_schema')
-
-    results = s.execute(
-        select(remaining_table).where(
-            and_(
-                remaining_table.c['Dépense Courante Provisionnée non épuisée'] > 0,
-                remaining_table.c['Mois'] < date.today() - timedelta(days=date.today().day - 1),
-                remaining_table.c['Dépense Courante Provisionnée non épuisée'] != remaining_table.c[
-                    'Recette Economisée Provisionnée restante']
-            )).order_by(remaining_table.c['Mois'].desc())
-    )
-    return results
-
-
-def close_provision(s: Session, mois: date, category: str, remaining: float):
-    # and we create a transaction for it.
-    # Create a new job
-    job = Job(job_key=Job.type_shut, job_timestamp=datetime.now())
-    s.add(Mouvement(date=date.today(),
-                    description='Automatic closing of provision',
-                    label_utilisateur=f'Fermeture provision pour catégorie {category}',
-                    categorie=category,
-                    mois=mois,
-                    date_insertion=date.today(),
-                    provision_payer=float(-remaining),
-                    no=0,
-                    job=job
-                    ))
-
-
-def create_salaries(s: Session, parent_id: int, mois: dt.date, simulate: bool):
-    """ Créer des salaires pour un mois donné
-    IMPORTANT : toujours convertir explicitement les floats !"""
-    print(f'Attempting to generate salary for month : {mois}')
-
-    # Constants
-    compte = 'Crédit Agricole'
-    categorie_salaire = 'Salaire'
-    categorie_impot = 'Impôt Revenu'
-    categorie_ail = 'Ail'
-    categorie_note_de_frais = 'Notes De Frais'
-    date_insertion = dt.date.today()
-
-    # Création du numéro de transaction
-    maxnumber = get_max_number(s) + 1
-    print(f'max number retrieved : {maxnumber}')
-    # retrieve salarial data
-    salaire_dataframe = get_salaries(s, mois)
-    print(f'infos salaires retrieved : {salaire_dataframe}')
-    # convert it to a dict
-    salaire_infos = {k: s[0] for k, s in salaire_dataframe.items()}
-
-    # try to find the original salary
-
-    # salaire found. Do it.
-    salaire_transaction = s.get(Mouvement, parent_id)
-    date_salaire = salaire_transaction.date
-    print(f'salary transaction found : {salaire_transaction}')
-
-    # Create the job
-    salaire_job = Job(job_key=Job.type_salary, job_mois=mois, job_timestamp=dt.datetime.now())
-    s.add(salaire_job)
-    print(f'Job created : {salaire_job}')
-
-    # Create the transactions
-    to_insert = []
-    to_insert.append(Mouvement(description=f'Salaire net pour le mois {mois}',
-                               recette=float(salaire_infos['salaire_net']),
-                               depense=float(0),
-                               categorie=categorie_salaire,
-                               )
-                     )
-
-    to_insert.append(Mouvement(description=f'Impôt revenu sur le salaire du {mois}',
-                               recette=float(0),
-                               depense=float(-salaire_infos['impot_salaire']),
-                               categorie=categorie_impot,
-                               )
-                     )
-
-    to_insert.append(Mouvement(description=f'AIL net pour le mois {mois}',
-                               recette=float(salaire_infos['logement']),
-                               depense=float(0),
-                               categorie=categorie_ail,
-                               )
-                     )
-
-    if salaire_infos['autre'] > 0:
-        to_insert.append(Mouvement(description=f'Notes de frais pour le {mois}',
-                                   recette=float(salaire_infos['autre']),
-                                   depense=float(0),
-                                   categorie=categorie_note_de_frais,
-                                   )
-                         )
-
-    if salaire_infos['prime_net'] > 0:
-        to_insert.append(Mouvement(description=f'Prime nette pour le mois {mois}',
-                                   recette=float(salaire_infos['prime_net']),
-                                   depense=float(0),
-                                   categorie=categorie_salaire,
-                                   economie='true',
-                                   )
-                         )
-
-        to_insert.append(Mouvement(description=f'Impôt sur la prime pour le mois {mois}',
-                                   recette=float(0),
-                                   depense=float(-salaire_infos['impot_prime']),
-                                   categorie=categorie_impot,
-                                   economie='true',
-                                   )
-                         )
-    # add the general metadata
-    for mvt in to_insert:
-        mvt.date = date_salaire
-        mvt.date_insertion = date_insertion
-        mvt.no = maxnumber
-        mvt.index_parent = parent_id
-        mvt.job = salaire_job
-        mvt.label_utilisateur = mvt.description
-        mvt.declarant = salaire_transaction.declarant
-        mvt.employeur = salaire_transaction.employeur
-        mvt.mois = mois
-        mvt.compte = compte
-        # appending to the session
-        s.add(mvt)
-
-    # modify the original salary
-    if salaire_transaction != None:
-        salaire_transaction.recette_initiale = salaire_transaction.recette
-        salaire_transaction.recette = 0
-        s.add(salaire_transaction)
-        print(f'Original transaction neutralized')
-
-    # Closing the session and committing
-    s.flush()
-    if not simulate:
-        s.commit()
-        print(f'Salary import done')
-    else:
-        print(f'No import, just simulating')
-
-
-def save_capital_reimbursements(e: Engine, reimbursement_scheme: pd.Series, target_account: str, target_category: str,
-                                start_date: date):
-    """ Loads the reimbursements"""
-    # create the session
+from finance_streamlit.services.exceptions import RepositoryIntegrityError, RepositoryError, RepositoryOperationalError
+
+
+# ---------------
+# READ functions
+# ---------------
+def get_matching_keywords(e: Engine, description: str) -> list:
+    """ filters all the keywords to find the ones corresponding to the description"""
+    stmt = select(MapCategorie)
     with Session(e) as session:
-        # deactivate the previous ones
-        previous_payments = session.scalars(select(Mouvement).where(Mouvement.compte == target_account))
-        for p in previous_payments:
-            p.date_out_of_bound = True
-        # Create the new ones
-        # retrieve the last valid number
-        max_number = get_max_number(session)
-        # create a job
-        job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
-        # Generate the initial reimbursement
-        max_number += 1
-        initial_date = reimbursement_scheme.index[0]
-        mvt = Mouvement(date=initial_date - timedelta(days=1),
-                        description=f"initialisation du remboursement",
-                        compte=target_account,
-                        categorie=target_category,
-                        mois=initial_date,
-                        date_insertion=date.today(),
-                        depense=float(reimbursement_scheme.sum()),
-                        no=max_number,
-                        economie='true',
-                        job=job
-                        )
-        session.add(mvt)
+        mcs = session.scalars(stmt).all()
 
-        # generate a set of provisions
+    # filters the keywords
+    result = [mc for mc in mcs if mc.keyword in description]
 
-        for d in reimbursement_scheme.index:
-            max_number += 1
-            mvt = Mouvement(date=d,
-                            description=f"Remboursement du capital restant dû",
-                            compte=target_account,
-                            categorie=target_category,
-                            mois=d,
-                            date_insertion=date.today(),
-                            recette=float(reimbursement_scheme[d]),
-                            no=max_number,
-                            job=job
-                            )
-            session.add(mvt)
+    # return the results
+    return result
 
-        # save
-        session.flush()
-        session.commit()
+
+def get_keywords(e: Engine, active_flag: bool) -> pd.DataFrame:
+    """ Retrieves all the keywords"""
+    return pd.read_sql(select(MapCategorie).where(MapCategorie.inactif != active_flag).order_by(MapCategorie.categorie),
+                       e)
 
 
 def get_yearly_bilan(session: Session, annee: int, is_courant: bool) -> pd.DataFrame:
@@ -924,14 +285,741 @@ def get_provisions_for_month(s: Session, month: date, is_courant: bool = True) -
     return result
 
 
-def classify(value: str, classification_matrix):
-    for pattern, result in classification_matrix:
-        if pattern in value:
+def get_comptes(s: Session):
+    """ Returns a list of accounts (class Compte)
+
+    :returns:a list of objects of type Compte"""
+    result = s.scalars(select(Compte).order_by(Compte.compte)).all()
+
+    return result
+
+
+def get_type_comptes(s: Session) -> list:
+    """ returns the various compte types"""
+    result = s.scalars(select(Compte.compte_type.distinct())).all()
+    return result
+
+
+def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
+                    sort_order: str = 'asc',
+                    category_filter: str = None,
+                    compte_filter: str = None,
+                    month_filter: date = None,
+                    reimbursable: bool = False,
+                    affectable: bool = False, provisions: bool = False, transactions: bool = False,
+                    economy_mode: bool = False,
+                    job_id: int = 0,
+                    tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
+                    specific_date: date = None,
+                    deactivated: bool = False) -> pd.DataFrame:
+    """ Utilisation de l'ORM """
+    if skip_columns is None:
+        skip_columns = []
+    stmt = select(Mouvement.index, Mouvement.description, Mouvement.label_utilisateur, Mouvement.categorie,
+                  Mouvement.compte,
+                  Mouvement.date, Mouvement.mois, Mouvement.depense, Mouvement.recette, Mouvement.provision_payer,
+                  Mouvement.provision_recuperer, Mouvement.no_de_reference, Mouvement.fait_marquant,
+                  Mouvement.taux_remboursement).where(
+        Mouvement.date_out_of_bound == deactivated)
+
+    if search_filter:
+        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
+                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
+    if not category_filter is None:
+        stmt = stmt.where(Mouvement.categorie == category_filter)
+    if not compte_filter is None:
+        stmt = stmt.where(Mouvement.compte == compte_filter)
+    if economy_mode:
+        stmt = stmt.where(Mouvement.economie == 'true')
+    if reimbursable:
+        stmt = stmt.where(and_(Mouvement.depense > 0,
+                               or_(Mouvement.taux_remboursement == None, Mouvement.label_utilisateur == None,
+                                   Mouvement.date_remboursement == None)))
+    if affectable:
+        stmt = stmt.where(
+            and_(Mouvement.recette > 0, or_(Mouvement.label_utilisateur == None, Mouvement.date_remboursement == None)))
+    if provisions:
+        stmt = stmt.where(not_(and_(Mouvement.provision_payer == None, Mouvement.provision_recuperer == None)))
+    if transactions:
+        stmt = stmt.where(or_(Mouvement.depense != 0, Mouvement.recette != 0))
+    if month_filter:
+        stmt = stmt.where(Mouvement.mois == month_filter)
+    if job_id > 0:
+        stmt = stmt.where(Mouvement.job_id == job_id)
+    if tag_filter:
+        stmt = stmt.where(Mouvement.no_de_reference == tag_filter)
+    if faits_marquants:
+        stmt = stmt.where(Mouvement.fait_marquant != None)
+    if specific_date:
+        stmt = stmt.where(Mouvement.date == specific_date)
+    if sort_column:
+        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
+
+    # Limiting and offsetting
+    stmt = stmt.limit(offset_size).offset(offset)
+
+    # returing the result
+    df = pd.read_sql(stmt, s.connection())
+
+    # Massaging the result
+    df.fillna(
+        value={'Recette': 0, 'Dépense': 0, 'Taux remboursement': 0, 'Provision à payer': 0, 'Provision à récupérer': 0},
+        inplace=True)
+    df['Solde'] = df['Recette'] - df['Dépense']
+    df['Provision'] = df['Provision à récupérer'] - df['Provision à payer']
+    if not view is None:
+        df = df[view]
+
+    return df
+
+
+def read_recettes(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
+                  category_filter: str = None,
+                  month_filter: date = None) -> pd.DataFrame:
+    """ Récupère l'ensemble des recettes avec un offset """
+    stmt = select(Mouvement.index, Mouvement.organisme, Mouvement.description, Mouvement.label_utilisateur,
+                  Mouvement.categorie,
+                  Mouvement.date, Mouvement.mois, Mouvement.recette, Mouvement.date_remboursement).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.recette > 0)
+
+    if search_filter:
+        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
+                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
+    if not category_filter is None:
+        stmt = stmt.where(Mouvement.categorie == category_filter)
+    if month_filter:
+        stmt = stmt.where(Mouvement.date.between(month_filter.replace(day=1),
+                                                 month_filter.replace(day=1) + relativedelta.relativedelta(months=1)))
+    if sort_column:
+        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
+
+    # Limiting and offsetting
+    stmt = stmt.limit(offset_size).offset(offset)
+
+    # returing the result
+    df = pd.read_sql(stmt, s.connection())
+
+    # Massaging the result
+    if not view is None:
+        df = df[view]
+
+    return df
+
+
+def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd.DataFrame:
+    """
+        Récupère sous forme de DataFrame Pandas la liste des dépenses éligibles à un remboursement
+        issues de la vue 'dbview_schema.view_comptes'.
+
+        :param session: Session SQLAlchemy active connectée à la base de données.
+        :param included_all_refunded: Si False, exclut les dépenses dont le montant déjà remboursé
+                                      (recette_by_remboursement) est supérieur ou égal au montant attendu
+                                      (du_by_remboursement). Si True, inclut toutes les dépenses éligibles,
+                                      même totalement remboursées.
+
+        :returns: Un DataFrame Pandas contenant l'ensemble des attributs du modèle VDepense pour les lignes filtrées :
+            - index (int) : Identifiant unique de l'opération dans la vue.
+            - Date remboursement (date, optional) : Date effective ou estimée du remboursement.
+            - Catégorie (str, optional) : Catégorie budgétaire associée à la dépense.
+            - Dépense (float) : Montant de la dépense engagée (strictement supérieur à 0).
+            - du_by_remboursement (float, optional) : Montant théorique devant faire l'objet d'un remboursement (strictement supérieur à 0).
+            - recette_by_remboursement (float, optional) : Montant du remboursement déjà perçu à ce jour.
+            - Date (date, optional) : Date d'exécution de la dépense originale.
+            - Mois (date, optional) : Mois comptable de l'opération.
+        """
+
+    # Construction de la requête avec sélection stricte des colonnes demandées
+    stmt = select(VDepense).where(VDepense.depense > 0).where(VDepense.du_by_remboursement > 0)
+
+    if not included_all_refunded:
+        stmt = stmt.where(or_(VDepense.recette_by_remboursement.is_(None),
+                              VDepense.recette_by_remboursement < VDepense.du_by_remboursement - 0.1))
+
+    stmt = stmt.order_by(VDepense.date_operation.desc())
+
+    # Exécution de la requête via pandas.read_sql
+    df = pd.read_sql(sql=stmt, con=session.bind)
+
+    return df
+
+
+def get_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
+    """
+    Récupère l'ensemble des recettes attachées à un tuple (label, date de remboursement)
+    
+    :param parent_date_remboursement: Date de remboursement de la dépense parente
+    :param parent_label: Label de la dépense parente
+    :param s: la session
+    :return: un dataframe avec les informations clé
+    - index de la recette
+    - Organisme
+    - Description de la transaction
+    - Recette
+    - Date de la transaction
+    - Mois de la transaction
+
+    """
+    # Construction de la requêete
+    stmt = select(VDepense.index, VDepense.organisme, VDepense.description, VDepense.recette, VDepense.date_operation,
+                  VDepense.mois).where(VDepense.recette > 0).where(VDepense.description == parent_label).where(
+        VDepense.date_remboursement == parent_date_remboursement)
+    # Exécution de la requête
+    df = pd.read_sql(sql=stmt, con=s.bind)
+
+    return df
+
+
+def get_groups(s: Session) -> pd.DataFrame:
+    """ Returns a dataframe with two columns : patterns, and classes"""
+    # Selection of the patterns
+    metadata_obj = MetaData()
+    classes = Table('classifiers', metadata_obj,
+                    Column('patterns', String),
+                    Column('classes', String),
+                    schema='public')
+    stmt = select(classes).order_by(classes.c['classes'])
+    df_classes = pd.read_sql(stmt, s.connection())
+    return df_classes
+
+
+def get_categorized_provisions(s: Session, category_filter: str, month: date, number_months: int,
+                               economy_mode: bool) -> pd.DataFrame:
+    """ This function calculates, for a given category, the total expenses and recipes, comparing between actual and forecast
+
+    :returns: A dataframe with following columns :
+    - Group
+    - Année (int)
+    - Mois (int)
+    - Provision à payer
+    - Dépense
+    - Provision à récupérer
+    - Recette
+    - Δ Dépense
+     - Δ Recette"""
+    end_month = month + relativedelta.relativedelta(months=number_months)
+    str_economy = 'true' if economy_mode else 'false'
+    stmt = select(Mouvement.description, Mouvement.depense, Mouvement.provision_payer, Mouvement.recette,
+                  Mouvement.provision_recuperer, Mouvement.mois).where(Mouvement.date_out_of_bound == False,
+                                                                       Mouvement.categorie == category_filter,
+                                                                       Mouvement.mois >= month,
+                                                                       Mouvement.mois < end_month,
+                                                                       Mouvement.economie == str_economy)
+
+    df_classes = get_groups(s)
+
+    # reading the dataframe
+    df = pd.read_sql(stmt, s.connection(), parse_dates='Mois')
+
+    # Classifying
+    df['Group'] = df['Description'].apply(classify, classification_matrix=df_classes.values)
+
+    # Grouping
+    df = df.drop(['Description', 'Mois'], axis=1).groupby(['Group', df['Mois'].dt.month], as_index=False).sum()
+
+    # Calculating differences
+    df['Δ Dépense'] = df['Provision à payer'] - df['Dépense']
+    df['Δ Recette'] = df['Recette'] - df['Provision à récupérer']
+    # Rounding
+    df = df.round(2)
+    # returning the result
+    return df
+
+
+def get_categories(s: Session):
+    """ Returns a list of categories (class Catégorie)
+
+    :returns:a list of object of type Catégorie"""
+    return s.scalars(select(Categorie).order_by(Categorie.categorie)).all()
+
+
+def get_events(s: Session, category: str = None):
+    """ returns a tuple of headers, data, for use in a dataframe"""
+    stmt = select(Mouvement.date_remboursement, Mouvement.label_utilisateur,
+                  func.sum(Mouvement.depense).label("Dépense"),
+                  func.sum(Mouvement.recette).label("Recette")).where(
+        and_(Mouvement.date_remboursement != None, Mouvement.categorie == category,
+             Mouvement.date_out_of_bound == False)).group_by(
+        Mouvement.date_remboursement, Mouvement.label_utilisateur).order_by(
+        Mouvement.date_remboursement.desc()).limit(50)
+
+    return pd.read_sql(stmt, s.connection())
+
+
+def get_transaction(session: Session, index: int) -> Mouvement:
+    return session.scalar(select(Mouvement).where(Mouvement.index == int(index)))
+
+
+def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, is_economie: bool, category: str,
+                       annee: int,
+                       group: str = None) -> pd.DataFrame:
+    # récupérer les mouvements
+    stmt = select(Mouvement.mois, Mouvement.description, Mouvement.depense, Mouvement.recette,
+                  Mouvement.provision_payer.label('Dépense Provisionnée'),
+                  Mouvement.provision_recuperer.label('Recette Provisionnée')).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.categorie == category).where(
+        Mouvement.mois.between(date(annee, 1, 1), date(annee, 12, 1)))
+    if is_economie:
+        stmt = stmt.where(Mouvement.economie == 'true')
+
+    df = pd.read_sql(stmt, session.connection())
+    # récupérer les classes
+    classes = get_groups(session)
+
+    # classifier
+    df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
+
+    # If a group is specified, filter
+    if not group is None:
+        df = df.loc[df['Classe'] == group]
+
+    # Aggregate
+    if is_provision:
+        df = df.groupby(['Mois'], as_index=False)[
+            ['Dépense Provisionnée' if is_depense else 'Recette Provisionnée']].sum().round(2)
+    else:
+        df = df.groupby(['Mois'], as_index=False)[['Dépense' if is_depense else 'Recette']].sum().round(2)
+
+    return df
+
+
+def get_groups_of_category(session: Session, category: str, annee: int,
+                           group: str = None) -> pd.DataFrame:
+    # récupérer les mouvements
+    stmt = select(Mouvement.description.distinct()).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.categorie == category).where(
+        Mouvement.mois.between(date(annee, 1, 1), date(annee, 12, 1)))
+    df = pd.read_sql(stmt, session.connection())
+    # récupérer les classes
+    classes = get_groups(session)
+
+    # classifier
+    df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
+
+    df = df[['Classe']].drop_duplicates()
+
+    return df
+
+
+def get_solde(s: Session, compte: str, period_begin: date, period_end: date) -> pd.DataFrame:
+    """ calculates the running saldo"""
+    stmt = select(Mouvement.date, Mouvement.depense, Mouvement.recette).where(Mouvement.compte == compte).where(
+        Mouvement.date_out_of_bound == False)
+    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
+
+    # Transformation
+    df = df.fillna(0)
+    df['Solde'] = df['Recette'] - df['Dépense']
+    df = df.groupby('Date')[['Solde']].sum()
+    df = df.loc[df.index.date <= period_end]
+    df = df.sort_index()
+    df['Cumul'] = df['Solde'].cumsum()
+    df = df.loc[df.index.date >= period_begin]
+    # rounding
+    df = df.round(2)
+
+    # extra date
+    df['Jour'] = df.index.date
+
+    # End
+    return df[['Jour', 'Solde', 'Cumul']].sort_index(ascending=True)
+
+
+def get_grouped_transactions(s: Session, compte_type: str, period_begin: date, period_end: date) -> pd.DataFrame:
+    """ calculates the running saldo for all accounts"""
+    # --- STEP 1 : calculates the starting saldos
+    stmt = select(Mouvement.compte, Mouvement.depense, Mouvement.recette).join(
+        Compte).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.date < period_begin).where(
+        Compte.compte_type == compte_type).where(Compte.compte_actif == True)
+    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
+
+    # aggregate
+    df = df.groupby(['Compte'])[['Dépense', 'Recette']].sum().fillna(0).round(2)
+    df['Solde'] = df['Recette'] - df['Dépense']
+    df = df.drop(columns=['Dépense', 'Recette'])
+    df = df.reset_index()
+    df['Date'] = period_begin
+
+    # 2. Création de la plage de dates complète
+    all_dates = pd.date_range(start=period_begin, end=period_end, freq='D')
+
+    # Création d'un MultiIndex complet
+    full_index = pd.MultiIndex.from_product(
+        [df['Compte'].unique(), all_dates],
+        names=['Compte', 'Date']
+    )
+
+    # 4. On réindexe le dataframe
+    # On met d'abord l'index sur Compte et Date, puis on réindexe avec le complet
+    df_exploded = (
+        df.set_index(['Compte', 'Date'])
+        .reindex(full_index)
+        .sort_index()
+    )
+
+    # 5. REMPLISSAGE (La partie magique)
+    # On groupe par compte pour ne pas mélanger les soldes, et on remplit vers le bas
+    df_exploded['Solde'] = df_exploded.groupby(level='Compte')['Solde'].ffill().fillna(0)
+
+    #  --- STEP 2 : calculates the variations in the period ---
+    stmt = select(Mouvement.compte, Mouvement.date, Mouvement.depense, Mouvement.recette).join(
+        Compte).where(
+        Mouvement.date_out_of_bound == False).where(Mouvement.date >= period_begin).where(
+        Mouvement.date <= period_end).where(
+        Compte.compte_type == compte_type)
+    df = pd.read_sql(stmt, s.connection(), coerce_float=True, parse_dates='Date')
+
+    # aggregate
+    df = df.groupby(['Compte', 'Date'])[['Dépense', 'Recette']].sum().fillna(0).round(2).sort_index()
+    df['Delta'] = pd.to_numeric(df['Recette'] - df['Dépense'])
+    df['Cumul'] = df.groupby(level='Compte')['Delta'].cumsum()
+    df = df.drop(columns=['Dépense', 'Recette', 'Delta'])
+
+    # --- STEP 3 : join the saldos and the variations ---
+    df_all = df_exploded.join(df)
+    df_all['Cumul'] = df_all.groupby(level='Compte')['Cumul'].ffill().fillna(0)
+
+    # --- END : calculation
+    df_all['Solde'] = df_all['Solde'] + df_all['Cumul']
+
+    return df_all
+
+
+def read_soldes(s: Session, compte_type: str) -> pd.DataFrame:
+    """ Récupère les soldes des comptes courants"""
+    """ Returns the current accounts"""
+    metadata_obj = MetaData()
+    soldes = Table('view_solde_actuel',
+                   metadata_obj,
+                   Column('Compte', String),
+                   Column('Type Compte', String),
+                   Column('Date', Date),
+                   Column('Solde Compte Actuel', Numeric),
+                   schema='dbview_schema'
+                   )
+
+    values = pd.read_sql(select(soldes.c["Compte"], soldes.c["Date"], soldes.c["Solde Compte Actuel"]).where(
+        soldes.c['Type Compte'] == compte_type), s.connection())
+
+    return values
+
+
+def get_salaries(s: Session, mois: date = None) -> list:
+    """ calls the salaries and provides a list of values"""
+    metadata_obj = MetaData()
+    salaires = Table('view_salaires_nets',
+                     metadata_obj,
+                     Column('mois', Date),
+                     Column('salaire_net', Numeric),
+                     Column('prime_net', Numeric),
+                     Column('impot_salaire', Numeric),
+                     Column('impot_prime', Numeric),
+                     Column('logement', Numeric),
+                     Column('autre', Numeric),
+                     Column('total', Numeric),
+                     schema='dbview_schema')
+
+    if mois == None:
+        return pd.read_sql(select(salaires), s.connection(), parse_dates='mois')
+    else:
+        return pd.read_sql(select(salaires).where(salaires.c['mois'] == mois), s.connection(), parse_dates='mois')
+
+
+def get_max_number(s: Session) -> int:
+    result = s.scalar(select(Mouvement.no).order_by(Mouvement.no.desc()))
+    return int(result)
+
+
+def get_remaining_provisioned_expenses(s: Session):
+    """ function to get an ordered list of remaining provisioned expenses
+    :returns: set of tuples (Mois, Catégorie, Dépenses Courante Provisionnée Non Epuisée)"""
+    metadata_obj = MetaData()
+    remaining_table = Table('view_bilans_agregation',
+                            metadata_obj,
+                            Column('Mois', Date),
+                            Column('Catégorie', String),
+                            Column('Dépense Courante Provisionnée non épuisée', Numeric),
+                            Column('Recette Economisée Provisionnée restante', Numeric),
+                            schema='dbview_schema')
+
+    results = s.execute(
+        select(remaining_table).where(
+            and_(
+                remaining_table.c['Dépense Courante Provisionnée non épuisée'] > 0,
+                remaining_table.c['Mois'] < date.today() - timedelta(days=date.today().day - 1),
+                remaining_table.c['Dépense Courante Provisionnée non épuisée'] != remaining_table.c[
+                    'Recette Economisée Provisionnée restante']
+            )).order_by(remaining_table.c['Mois'].desc())
+    )
+    return results
+
+
+# ---------------------------
+# INSERT or UPDATE functions
+# ---------------------------
+def insert_comptes(s: Session, new_rows, commit: bool = True) -> int:
+    for row in new_rows:
+        nouvel_obj = Compte(
+            compte=row.get(Compte.compte.name),
+            compte_minuscule=row.get(Compte.compte_minuscule.name),
+            compte_type=row.get(Compte.compte_type.name, "Courant"),
+            compte_actif=row.get(Compte.compte_actif.name, True)
+        )
+        s.add(nouvel_obj)
+
+    # end, we commit
+    try:
+        if commit:
+            s.commit()
+            return len(new_rows)
+        else:
+            return int(0)
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité au moment d'insérer de nouvelles catégories") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe Catégorie") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans Catégorie") from e
+
+
+def update_comptes(s: Session, dict_pk_updates: dict, commit: bool = True) -> int:
+    """Met à jour en masse les propriétés des comptes spécifiés.
+
+        Args:
+            s (Session): La session SQLAlchemy active.
+            dict_pk_updates (Dict[Any, Dict[str, Any]]): Dictionnaire dont les clés sont
+                les clés primaires des catégories et les valeurs sont les dictionnaires
+                des propriétés à modifier (ex: {'categorie_groupe': 'VIP'}).
+            commit (bool, optional): Si True, valide la transaction en BDD à la fin
+                des traitements. Par défaut à True.
+
+        Returns:
+            int: Le nombre de catégories effectivement modifiées.
+
+        Raises:
+            RepositoryIntegrityError: En cas de violation de contrainte BDD.
+            RepositoryError: En cas d'erreur de persistance inattendue.
+        """
+    impacted_records = int(0)
+
+    # Whitelist des attributs autorisés pour éviter tout SettingAttribute non désiré
+    allowed_fields = {
+        Compte.compte_type.name: Compte.compte_type.key,
+        Compte.compte_actif.name: Compte.compte_actif.key}
+
+    try:
+        for key, updates in dict_pk_updates.items():
+            # récupérer l'objet impacté
+            cmp = s.get(Compte, key)
+
+            if cmp and updates:
+                has_changed = False
+                for field_name, field_key in allowed_fields.items():
+                    if field_name in updates:
+                        print(f"field {field_name} found")
+                        setattr(cmp, field_key, updates[field_name])
+                        has_changed = True
+                if has_changed:
+                    impacted_records += 1
+                    s.add(cmp)
+            else:
+                print(f"compte {key} not found")
+
+        # Fin des modifications
+        if commit:
+            s.commit()
+            return impacted_records
+        else:
+            return int(0)
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité pour la classe Compte") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe Compte") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans Compte") from e
+
+
+def insert_categories(s: Session, new_rows, commit: bool = True) -> int:
+    for row in new_rows:
+        nom = row.get(Categorie.categorie.name)
+        groupe = row.get(Categorie.categorie_groupe.name)
+        ordre = row.get(Categorie.categorie_order.name)
+        type = row.get(Categorie.provision_type.name)
+
+        nouvel_obj = Categorie(
+            categorie=nom,
+            categorie_groupe=groupe,
+            categorie_order=ordre,
+            provision_type=type
+        )
+        s.add(nouvel_obj)
+
+    # end, we commit
+    try:
+        if commit:
+            s.commit()
+            return len(new_rows)
+        else:
+            return int(0)
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité au moment d'insérer de nouvelles catégories") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe Catégorie") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans Catégorie") from e
+
+
+def update_categories(s: Session, dict_pk_updates: dict, commit: bool = True) -> int:
+    """Met à jour en masse les propriétés des catégories spécifiées.
+
+        Args:
+            s (Session): La session SQLAlchemy active.
+            dict_pk_updates (Dict[Any, Dict[str, Any]]): Dictionnaire dont les clés sont
+                les clés primaires des catégories et les valeurs sont les dictionnaires
+                des propriétés à modifier (ex: {'categorie_groupe': 'VIP'}).
+            commit (bool, optional): Si True, valide la transaction en BDD à la fin
+                des traitements. Par défaut à True.
+
+        Returns:
+            int: Le nombre de catégories effectivement modifiées.
+
+        Raises:
+            RepositoryIntegrityError: En cas de violation de contrainte BDD.
+            RepositoryError: En cas d'erreur de persistance inattendue.
+        """
+    impacted_records = int(0)
+
+    # Whitelist des attributs autorisés pour éviter tout SettingAttribute non désiré
+    allowed_fields = {
+        Categorie.categorie_groupe.name: Categorie.categorie_groupe.key,
+        Categorie.categorie_order.name: Categorie.categorie_order.key,
+        Categorie.provision_type.name: Categorie.provision_type.key
+    }
+    try:
+        for key, updates in dict_pk_updates.items():
+            # récupérer l'objet impacté
+            cat = s.get(Categorie, key)
+
+            if cat and updates:
+                has_changed = False
+                for field_name, field_key in allowed_fields.items():
+                    if field_name in updates:
+                        setattr(cat, field_key, updates[field_name])
+                        has_changed = True
+                if has_changed:
+                    impacted_records += 1
+                    s.add(cat)
+
+        # Fin des modifications
+        if commit:
+            s.commit()
+            return impacted_records
+        else:
+            return int(0)
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité pour la classe Catégorie") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe Catégorie") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans Catégorie") from e
+
+
+def insert_mouvement(session: Session, template: Mouvement, commit: bool = True):
+    """ Generates a transaction"""
+    # retrieve the last valid number
+    max_number = get_max_number(session)
+    # create a job
+    job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
+    # assign the movement
+    template.job = job
+    # add the metadata
+    template.no = max_number
+    template.date_insertion = date.today()
+    # verify
+    template.check_myself()
+
+    session.add(template)
+    # Commit
+    if commit:
+        try:
+            session.commit()
+        except IntegrityError as e:
+            session.rollback()
+            raise RepositoryIntegrityError(f"Violation d'intégrité en tentant d'insérer le template {template}") from e
+        except OperationalError as e:
+            session.rollback()
+            raise RepositoryOperationalError(
+                f"Erreur opérationnelle en tentant d'insérer le template {template}") from e
+        except Exception as e:
+            session.rollback()
+            raise RepositoryError(f"Erreur générale en tentant d'insérer le template {template}") from e
+
+
+def update_mouvements(session: Session, indexes: list[int], key_values: dict, commit: bool = True):
+    """ Applies a mass update"""
+    result = []
+    # retrieve the movement
+    for i in indexes:
+        mvt = session.get(Mouvement, ident=i)
+        if not mvt is None:
+            for k, v in key_values.items():
+                setattr(mvt, k, v)
+
+            mvt.check_myself()
+            result += [str(mvt)]
+            session.add(mvt)
+
+    # End of the loop. Committing
+    msg = f"en tentant d'insérer les mouvements indexés par : {'|'.join(result)}"
+    if commit:
+        try:
+            session.commit()
             return result
-    return 'Common'
+        except IntegrityError as e:
+            session.rollback()
+            raise RepositoryIntegrityError(
+                f"Violation d'intégrité {msg}") from e
+        except OperationalError as e:
+            session.rollback()
+            raise RepositoryOperationalError(
+                f"Erreur opérationnelle {msg}") from e
+        except Exception as e:
+            session.rollback()
+            raise RepositoryError(f"Erreur générale {msg}") from e
 
 
-def deactivate_transactions(s: Session, indexes: list[int]):
+def cleanup_mouvements(s: Session, indexes: list[int], to_suppress: str):
+    """
+    Fonction qui supprime du label utilisateur d'une transaction
+    :param s: la session de base
+    :param indexes:
+    :param to_suppress:
+    :return:
+    """
+    impacted_mvts = s.scalars(select(Mouvement).where(Mouvement.index.in_(indexes))).all()
+    for mvt in impacted_mvts:
+        mvt.suppress_pattern(to_suppress)
+
+    try:
+        s.commit()
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError(f"Violation d'intégrité") from e
+
+
+def deactivate_mouvement(s: Session, indexes: list[int]):
     mvts = s.scalars(select(Mouvement).where(Mouvement.index.in_(indexes))).all()
     for m in mvts:
         m.date_out_of_bound = True
@@ -940,60 +1028,196 @@ def deactivate_transactions(s: Session, indexes: list[int]):
     s.commit()
 
 
-def update_transaction_category(e: Engine, index: int, cat: str, lab: str, mois: date):
+def close_provision(s: Session, mois: date, category: str, remaining: float):
+    # and we create a transaction for it.
+    # Create a new job
+    job = Job(job_key=Job.type_shut, job_timestamp=datetime.now())
+    s.add(Mouvement(date=date.today(),
+                    description='Automatic closing of provision',
+                    label_utilisateur=f'Fermeture provision pour catégorie {category}',
+                    categorie=category,
+                    mois=mois,
+                    date_insertion=date.today(),
+                    provision_payer=float(-remaining),
+                    no=0,
+                    job=job
+                    ))
+
+
+def create_salaries(s: Session, parent_id: int, mois: dt.date, simulate: bool):
+    """ Créer des salaires pour un mois donné
+    IMPORTANT : toujours convertir explicitement les floats !"""
+    print(f'Attempting to generate salary for month : {mois}')
+
+    # Constants
+    compte = 'Crédit Agricole'
+    categorie_salaire = 'Salaire'
+    categorie_impot = 'Impôt Revenu'
+    categorie_ail = 'Ail'
+    categorie_note_de_frais = 'Notes De Frais'
+    date_insertion = dt.date.today()
+
+    # Création du numéro de transaction
+    maxnumber = get_max_number(s) + 1
+    print(f'max number retrieved : {maxnumber}')
+    # retrieve salarial data
+    salaire_dataframe = get_salaries(s, mois)
+    print(f'infos salaires retrieved : {salaire_dataframe}')
+    # convert it to a dict
+    salaire_infos = {k: s[0] for k, s in salaire_dataframe.items()}
+
+    # try to find the original salary
+
+    # salaire found. Do it.
+    salaire_transaction = s.get(Mouvement, parent_id)
+    date_salaire = salaire_transaction.date
+    print(f'salary transaction found : {salaire_transaction}')
+
+    # Create the job
+    salaire_job = Job(job_key=Job.type_salary, job_mois=mois, job_timestamp=dt.datetime.now())
+    s.add(salaire_job)
+    print(f'Job created : {salaire_job}')
+
+    # Create the transactions
+    to_insert = []
+    to_insert.append(Mouvement(description=f'Salaire net pour le mois {mois}',
+                               recette=float(salaire_infos['salaire_net']),
+                               depense=float(0),
+                               categorie=categorie_salaire,
+                               )
+                     )
+
+    to_insert.append(Mouvement(description=f'Impôt revenu sur le salaire du {mois}',
+                               recette=float(0),
+                               depense=float(-salaire_infos['impot_salaire']),
+                               categorie=categorie_impot,
+                               )
+                     )
+
+    to_insert.append(Mouvement(description=f'AIL net pour le mois {mois}',
+                               recette=float(salaire_infos['logement']),
+                               depense=float(0),
+                               categorie=categorie_ail,
+                               )
+                     )
+
+    if salaire_infos['autre'] > 0:
+        to_insert.append(Mouvement(description=f'Notes de frais pour le {mois}',
+                                   recette=float(salaire_infos['autre']),
+                                   depense=float(0),
+                                   categorie=categorie_note_de_frais,
+                                   )
+                         )
+
+    if salaire_infos['prime_net'] > 0:
+        to_insert.append(Mouvement(description=f'Prime nette pour le mois {mois}',
+                                   recette=float(salaire_infos['prime_net']),
+                                   depense=float(0),
+                                   categorie=categorie_salaire,
+                                   economie='true',
+                                   )
+                         )
+
+        to_insert.append(Mouvement(description=f'Impôt sur la prime pour le mois {mois}',
+                                   recette=float(0),
+                                   depense=float(-salaire_infos['impot_prime']),
+                                   categorie=categorie_impot,
+                                   economie='true',
+                                   )
+                         )
+    # add the general metadata
+    for mvt in to_insert:
+        mvt.date = date_salaire
+        mvt.date_insertion = date_insertion
+        mvt.no = maxnumber
+        mvt.index_parent = parent_id
+        mvt.job = salaire_job
+        mvt.label_utilisateur = mvt.description
+        mvt.declarant = salaire_transaction.declarant
+        mvt.employeur = salaire_transaction.employeur
+        mvt.mois = mois
+        mvt.compte = compte
+        # appending to the session
+        s.add(mvt)
+
+    # modify the original salary
+    if salaire_transaction != None:
+        salaire_transaction.recette_initiale = salaire_transaction.recette
+        salaire_transaction.recette = 0
+        s.add(salaire_transaction)
+        print(f'Original transaction neutralized')
+
+    # Closing the session and committing
+    s.flush()
+    if not simulate:
+        s.commit()
+        print(f'Salary import done')
+    else:
+        print(f'No import, just simulating')
+
+
+def save_capital_reimbursements(e: Engine, reimbursement_scheme: pd.Series, target_account: str, target_category: str,
+                                start_date: date):
+    """ Loads the reimbursements"""
+    # create the session
     with Session(e) as session:
-        mvt = session.scalar(select(Mouvement).where(Mouvement.index == index))
-        if not mvt is None:
-            mvt.categorie = cat
-            mvt.label_utilisateur = lab
-            mvt.mois = mois
-            session.commit()
+        # deactivate the previous ones
+        previous_payments = session.scalars(select(Mouvement).where(Mouvement.compte == target_account))
+        for p in previous_payments:
+            p.date_out_of_bound = True
+        # Create the new ones
+        # retrieve the last valid number
+        max_number = get_max_number(session)
+        # create a job
+        job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
+        # Generate the initial reimbursement
+        max_number += 1
+        initial_date = reimbursement_scheme.index[0]
+        mvt = Mouvement(date=initial_date - timedelta(days=1),
+                        description=f"initialisation du remboursement",
+                        compte=target_account,
+                        categorie=target_category,
+                        mois=initial_date,
+                        date_insertion=date.today(),
+                        depense=float(reimbursement_scheme.sum()),
+                        no=max_number,
+                        economie='true',
+                        job=job
+                        )
+        session.add(mvt)
+
+        # generate a set of provisions
+
+        for d in reimbursement_scheme.index:
+            max_number += 1
+            mvt = Mouvement(date=d,
+                            description=f"Remboursement du capital restant dû",
+                            compte=target_account,
+                            categorie=target_category,
+                            mois=d,
+                            date_insertion=date.today(),
+                            recette=float(reimbursement_scheme[d]),
+                            no=max_number,
+                            job=job
+                            )
+            session.add(mvt)
+
+        # save
+        session.flush()
+        session.commit()
 
 
-def apply_mass_update(session: Session, indexes: list[int], template: Mouvement):
-    """ Applies a mass update"""
-    # retrieve the movement
-    for i in indexes:
-        mvt = session.get(Mouvement, ident=i)
-        if not mvt is None:
-            if template.label_utilisateur:
-                mvt.label_utilisateur = template.label_utilisateur
-            if template.no_de_reference:
-                mvt.no_de_reference = template.no_de_reference
-            mvt.date_remboursement = template.date_remboursement
-            if not template.description is None:
-                mvt.description = template.description
-            if not template.categorie is None:
-                mvt.categorie = template.categorie
-            if not template.compte is None:
-                mvt.compte = template.compte
-            if not template.mois is None:
-                mvt.mois = template.mois
+def classify(value: str, classification_matrix):
+    for pattern, result in classification_matrix:
+        if pattern in value:
+            return result
+    return 'Common'
 
 
 def import_keyword(e: Engine, value: MapCategorie):
     with Session(e) as session:
         session.add(value)
         session.commit()
-
-
-def get_matching_keywords(e: Engine, description: str) -> []:
-    """ filters all the keywords to find the ones corresponding to the description"""
-    stmt = select(MapCategorie)
-    with Session(e) as session:
-        mcs = session.scalars(stmt).all()
-
-    # filters the keywords
-    result = [mc for mc in mcs if mc.keyword in description]
-
-    # return the results
-    return result
-
-
-def get_keywords(e: Engine, active_flag: bool) -> pd.DataFrame:
-    """ Retrieves all the keywords"""
-    return pd.read_sql(select(MapCategorie).where(MapCategorie.inactif != active_flag).order_by(MapCategorie.categorie),
-                       e)
 
 
 def simple_split(session: Session, index: int, values: list, months: list):
@@ -1337,7 +1561,7 @@ class JobMapper:
 
 
 def makesession() -> Session:
-    return Session(engines.get_pgfin_engine())
+    return Session(database.get_pgfin_engine())
 
 
 def split_value(value: float, no_periods: int, rounding: int) -> Iterable:

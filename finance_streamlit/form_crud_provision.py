@@ -2,8 +2,8 @@ import streamlit as st
 
 from datetime import date
 from datamodel import Mouvement
-from engines import makesession
-from functions import import_transaction, get_groups, get_categorized_provisions, makesession, spread_over_year
+from database import makesession
+from functions import insert_mouvement, get_groups, get_categorized_provisions, makesession, spread_over_year
 from common import log_success, log_failure
 
 import pandas as pd
@@ -118,6 +118,7 @@ def cb_set_global_amount():
 
     st.session_state[key_cache_dataframe] = True
 
+
 def cb_change_group(groups: pd.DataFrame, is_courant: bool):
     group = st.session_state[key_group]
     category = st.session_state.global_filters['category']
@@ -173,17 +174,11 @@ def cb_valider_transaction(datebox: date, is_courant: bool):
                             editable.provision_recuperer = saisie
 
                         # IMPORT de la transaction valide
-                        import_transaction(s, editable)
+                        insert_mouvement(s, editable, not st.session_state.test_mode)
                         log_success(f"Insertion of Mouvement : {editable}")
 
             except ValueError:
                 st.error("❌ Veuillez entrer des montants valides !")
-
-            # Update
-            s.flush()
-            # if no test mode, we update
-            if not st.session_state.test_mode:
-                s.commit()
 
         # Suppression du dataframe stocké dans la session
         st.session_state[key_provision_dataframe] = None

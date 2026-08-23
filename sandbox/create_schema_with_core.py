@@ -37,7 +37,7 @@ datatable = Table('datatable', metadata_obj,
                   )
 
 # clean the existing tables
-import engines as pg
+import database as pg
 e = pg.get_pgfin_engine()
 
 with e.connect() as conn:

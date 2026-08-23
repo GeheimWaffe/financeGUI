@@ -2,8 +2,8 @@ import streamlit as st
 import pandas as pd
 from sqlalchemy import select
 from datamodel import Categorie
-from finance_streamlit.common import log_success
-from functions import read_mouvements
+from finance_streamlit.common import log_success, log_detailed_error, log_failure
+from functions import read_mouvements, update_categories, insert_categories
 
 
 def manage_categories(session):
@@ -19,7 +19,7 @@ def manage_categories(session):
 
     # 2. L'éditeur de données
     # On bloque la modification de 'compte' et 'compte_minuscule' pour les lignes existantes
-    edited_result = st.data_editor(
+    st.data_editor(
         df_current,
         key="editor_categories",
         num_rows="dynamic",
@@ -30,7 +30,7 @@ def manage_categories(session):
                 "Nom de la catégorie (Clé)",
                 required=True,
             ),
-            Categorie.categorie_groupe.name:st.column_config.TextColumn(
+            Categorie.categorie_groupe.name: st.column_config.TextColumn(
                 "Groupe",
                 required=True,
             ),
@@ -48,47 +48,36 @@ def manage_categories(session):
     # 3. Logique de sauvegarde
     if st.button("Enregistrer les modifications", type="primary"):
         state = st.session_state.editor_categories
+        #--- RECUPÉRATION des ajouts ou modifications
+        #------ AJOUTS
+        new_categories = [row[Categorie.categorie.name] for row in state.get("added_rows", [])]
+
+        # ------ MODIFICATIONS
+        updated_dict = {}
+        for index_pos, updates in state.get("edited_rows", {}).items():
+            nom_pk = df_current.iloc[index_pos][Categorie.categorie.name]
+            updated_dict[nom_pk] = updates
+
+        #--- OPERATIONS EN BASE
         try:
-            # --- AJOUTS (Ici on récupère bien le minuscule saisi) ---
-            for row in state.get("added_rows", []):
-                nom = row.get(Categorie.categorie.name)
-                groupe = row.get(Categorie.categorie_groupe.name)
-                ordre = row.get(Categorie.categorie_order.name)
-                type = row.get(Categorie.provision_type.name)
-
-                if nom and groupe and ordre:
-                    nouvel_obj = Categorie(
-                        categorie=nom,
-                        categorie_groupe=groupe,
-                        categorie_order=ordre,
-                        provision_type=type
-                    )
-                    session.add(nouvel_obj)
-                    log_success(f"Nouvelle catégorie {nouvel_obj} créée")
-                else:
-                    st.error("Manque un nom, un groupe ou un ordre")
-
-            # --- MODIFICATIONS (Seuls le groupe et l'ordre seront mis à jour) ---
-            for index_pos, updates in state.get("edited_rows", {}).items():
-                nom_pk = df_current.iloc[index_pos][Categorie.categorie.name]
-                obj = session.get(Categorie, nom_pk)
-
-                if obj:
-                    # On ne traite que les colonnes autorisées
-                    if Categorie.categorie_groupe.name in updates:
-                        obj.categorie_groupe = updates[Categorie.categorie_groupe.name]
-                    if Categorie.categorie_order.name in updates:
-                        obj.categorie_order = updates[Categorie.categorie_order.name]
-                    if Categorie.provision_type.name in updates:
-                        obj[Categorie.provision_type.name] = updates[Categorie.provision_type.name]
-                    log_success(f"Catégorie {obj} mise à jour")
-            session.commit()
-            st.success("Base de données mise à jour !")
-            st.rerun()
-
+            impacted_records = insert_categories(session, state.get("added_rows", []),
+                                                 not st.session_state.test_mode)
+            log_success(f"Catégories {'.'.join(new_categories)} créées, {impacted_records} au total")
         except Exception as e:
-            session.rollback()
-            st.error(f"Erreur : {e}")
+            log_detailed_error("Erreur au moment de l'insertion de nouvelles catégories", e, True)
+            log_failure(f"Erreur en tentant de mettre à jour les catégories {'.'.join(new_categories)}")
+
+
+        # Application des modifications
+        try:
+            impacted_records = update_categories(session, updated_dict, not st.session_state.test_mode)
+            log_success(f"Catégories {'.'.join(updated_dict.keys())} mises à jour, {impacted_records} au total")
+        except Exception as e:
+            log_detailed_error('Erreur au moment des mises à jour de catégorie', e, True)
+            log_failure(f"Erreur en tentant de mettre à jour les catégories {'.'.join(updated_dict.keys())}")
+
+        # Update
+        st.rerun()
 
     # --- CHECK IF CATEGORY HAS TRANSACTIONS
     category = st.selectbox("Test a category", options=df_current[Categorie.categorie.name].tolist(), index=None)
@@ -100,4 +89,3 @@ def manage_categories(session):
             st.dataframe(mvts, width='stretch', hide_index=True)
         else:
             st.error("Pas de mouvements trouvés pour ce filtre")
-

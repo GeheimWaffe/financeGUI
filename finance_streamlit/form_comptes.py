@@ -2,8 +2,9 @@ import streamlit as st
 import pandas as pd
 from sqlalchemy import select
 from datamodel import Compte
-from finance_streamlit.common import log_success
-from functions import get_type_comptes
+from finance_streamlit.common import log_success, log_failure, log_detailed_error
+from functions import get_type_comptes, insert_comptes, update_categories, update_comptes
+
 
 def manage_comptes(session):
     st.title("🏦 Configuration des Comptes")
@@ -23,63 +24,51 @@ def manage_comptes(session):
         width='stretch',
         hide_index=True,
         column_config={
-            "compte": st.column_config.TextColumn(
+            Compte.compte.name : st.column_config.TextColumn(
                 "Nom du Compte (Clé)",
                 required=True,
             ),
-            "compte_minuscule": st.column_config.TextColumn(
+            Compte.compte_minuscule.name: st.column_config.TextColumn(
                 "Nom Minuscule",
                 required=True,
             ),
-            "compte_type": st.column_config.SelectboxColumn(
+            Compte.compte_type.name : st.column_config.SelectboxColumn(
                 "Type",
                 options=type_comptes,
                 required=True
             ),
-            "compte_actif": st.column_config.CheckboxColumn("Actif", default=True)
+            Compte.compte_actif.name: st.column_config.CheckboxColumn("Actif", default=True)
         }
     )
 
     # 3. Logique de sauvegarde
     if st.button("Enregistrer les modifications", type="primary"):
         state = st.session_state.editor_comptes
+        # ------ AJOUTS
+        new_comptes = [row[Compte.compte.name] for row in state.get("added_rows", [])]
+
+        # ------ MODIFICATIONS
+        updated_dict = {}
+        for index_pos, updates in state.get("edited_rows", {}).items():
+            nom_pk = df_current.iloc[index_pos][Compte.compte.name]
+            updated_dict[nom_pk] = updates
+
+        # --- OPERATIONS EN BASE
         try:
-            # --- AJOUTS (Ici on récupère bien le minuscule saisi) ---
-            for row in state.get("added_rows", []):
-                nom = row.get("compte")
-                nom_min = row.get("compte_minuscule")
-
-                if nom and nom_min:
-                    nouvel_obj = Compte(
-                        compte=nom,
-                        compte_minuscule=nom_min,  # Valeur spécifiée par l'utilisateur
-                        compte_type=row.get("compte_type", "Courant"),
-                        compte_actif=row.get("compte_actif", True)
-                    )
-                    session.add(nouvel_obj)
-                    log_success(f"Nouveau compte {nouvel_obj} créé")
-                else:
-                    st.error("Manque un nom de compte ou un nom minuscule")
-
-            # --- MODIFICATIONS (Seuls Type et Actif seront mis à jour) ---
-            for index_pos, updates in state.get("edited_rows", {}).items():
-                nom_pk = df_current.iloc[index_pos]["compte"]
-                obj = session.get(Compte, nom_pk)
-
-                if obj:
-                    # On ne traite que les colonnes autorisées
-                    if "compte_type" in updates:
-                        obj.compte_type = updates["compte_type"]
-                    if "compte_actif" in updates:
-                        obj.compte_actif = updates["compte_actif"]
-                    # 'compte' et 'compte_minuscule' ne seront jamais dans 'updates'
-                    # car désactivés dans l'UI
-                    log_success(f"Compte {obj} mis à jour")
-
-            session.commit()
-            st.success("Base de données mise à jour !")
-            st.rerun()
-
+            impacted_records = insert_comptes(session, state.get("added_rows", []),
+                                                 not st.session_state.test_mode)
+            log_success(f"Comptes {'.'.join(new_comptes)} créées, {impacted_records} au total")
         except Exception as e:
-            session.rollback()
-            st.error(f"Erreur : {e}")
+            log_detailed_error("Erreur au moment de l'insertion de nouveaux comptes", e, True)
+            log_failure(f"Erreur en tentant de mettre à jour les comptes {'.'.join(new_comptes)}")
+
+        # Application des modifications
+        try:
+            impacted_records = update_comptes(session, updated_dict, not st.session_state.test_mode)
+            log_success(f"Comptes {'.'.join(updated_dict.keys())} mises à jour, {impacted_records} au total")
+        except Exception as e:
+            log_detailed_error('Erreur au moment des mises à jour de compte', e, True)
+            log_failure(f"Erreur en tentant de mettre à jour les comptes {'.'.join(updated_dict.keys())}")
+
+        # Actualisation
+        st.rerun()

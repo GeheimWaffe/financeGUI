@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest import TestCase
 import datetime as dt
 from sqlalchemy.orm import Session
-from engines import get_pgfin_engine
+from database import get_pgfin_engine
 from functions import get_refundable_expenses
 
 

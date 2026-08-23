@@ -1,75 +1,62 @@
 import streamlit as st
 from datetime import date
 from datamodel import Mouvement
-from engines import makesession
-from finance_streamlit.common import log_success, log_failure
-from functions import get_transaction, get_comptes, get_categories, import_transaction, split_value, simple_split, \
-    split_mouvement
+from database import makesession
+from finance_streamlit.common import log_success, log_failure, log_detailed_error
+from functions import get_transaction, get_comptes, get_categories, insert_mouvement, split_value, simple_split, \
+    split_mouvement, update_mouvements
 
 declarants = ['Vincent', 'Aurélie']
 from common import PAGE_MAIN
 
+key_ref = 'key_ct_ref'
 
-def cb_valider_transaction(editable: Mouvement, is_new: bool, description: str, datebox,
-                           declarant, compte, depense: float, ref, economie: bool, label: str, mois, categorie,
-                           recette: float, fait: str, tx_remboursement: float, date_remboursement: date):
+
+def cb_reset_ref():
+    st.session_state[key_ref] = None
+
+
+def cb_valider_transaction(index: int, is_new: bool, mvt_key_values: dict):
     """Callback exécuté lors de la validation."""
     # 1. Mise à jour de l'objet (Logique métier issue de ton code)
-    editable.description = description
-    editable.date = datebox
-    editable.declarant = declarant
-    editable.compte = compte
-    editable.depense = float(depense)
-    editable.no_de_reference = ref
-    editable.economie = 'true' if economie else 'false'
+    template = Mouvement()
+    try:
+        for k, v in mvt_key_values.items():
+            setattr(template, k, v)
 
-    editable.label_utilisateur = label
-    editable.mois = mois
-    editable.categorie = categorie
-    editable.recette = float(recette)
-    editable.fait_marquant = fait
-
-    editable.taux_remboursement = tx_remboursement
-    if date_remboursement:
-        editable.date_remboursement = date_remboursement
-        if editable.depense and editable.taux_remboursement:
-            editable.provision_recuperer = editable.depense * editable.taux_remboursement
+    except ValueError:
+        st.error("❌ Veuillez entrer des montants valides !")
 
     # --- VERIFICATION OF COMPLETENESS
-    if editable.date is None:
+    if template.date is None:
         st.error('Missing Date !')
-    elif editable.description is None:
+    elif template.description is None:
         st.error('Missing Description !')
-    elif editable.categorie is None:
+    elif template.categorie is None:
         st.error('Missing Catégorie !')
-    elif editable.mois is None:
+    elif template.mois is None:
         st.error('Missing Mois !')
-    elif (tx_remboursement > 0) and (date_remboursement is None):
-        st.error("Vous avez renseigné un taux de remboursement, mais il manque la date de l'événement")
     else:
         try:
             with makesession() as s:
                 if is_new:
                     # Case 1 : new movement
-                    import_transaction(s, editable)
+                    insert_mouvement(s, template, not st.session_state.test_mode)
                     # 3. Changement de page
-                    log_success(f"Transaction {editable} créée")
+                    log_success(f"Transaction créée")
                 else:
                     # Case 2 : update
                     # 3. Changement de page
-                    log_success(f"Transaction {editable} mise à jour")
-                    s.add(editable)
-                # Update
-                s.flush()
-                # if no test mode, we update
-                if not st.session_state.test_mode:
-                    s.commit()
+                    updated_mvt = update_mouvements(s, [index], mvt_key_values,
+                                                    not st.session_state.test_mode)
+                    for i, u in enumerate(updated_mvt):
+                        log_success(f"Transaction {i} mise à jour : {u}")
 
             # Retour à la page d'origine
             st.session_state.page = PAGE_MAIN if st.session_state.previous_page == '' else st.session_state.previous_page
-
-        except ValueError:
-            st.error("❌ Veuillez entrer des montants valides !")
+        except Exception as e:
+            log_failure(str(e))
+            log_detailed_error(f'Attempt to edit transaction {template}', e, False)
 
 
 def cb_retour_main():
@@ -167,10 +154,17 @@ def edit_transaction(is_new: bool):
     datebox = st.date_input("Date : ", value=editable.date)
     mois = st.date_input("Mois :", value=editable.mois)
 
+    # Référence
     selected_ref = st.session_state.nos_ref.index(editable.no_de_reference) if editable.no_de_reference else None
 
-    ref = st.selectbox("Numéro de référence :", index=selected_ref, options=st.session_state.nos_ref,
-                       accept_new_options=True)
+    col_ref, col_reset = st.columns([3, 1])
+    with col_ref:
+        ref = st.selectbox("Numéro de référence :", index=selected_ref, options=st.session_state.nos_ref,
+                           accept_new_options=True, key=key_ref)
+    with col_reset:
+        st.space("small")
+        st.button(label="Reset Référence", type="primary", on_click=cb_reset_ref)
+
     declarant = st.selectbox("Déclarant :", options=declarants, index=None)
     fait = st.text_area("Fait marquant :", value=editable.fait_marquant,
                         help="Entrez ici le fait marquant que vous souhaitez mettre en avant")
@@ -180,12 +174,33 @@ def edit_transaction(is_new: bool):
     # --- ACTIONS ---
     btn_val, btn_ann, _ = st.columns([1, 1, 2])
 
+    # Collect the values
+    mvt_key_values = {}
+    mvt_key_values[Mouvement.description.key] = description
+    if label:
+        mvt_key_values[Mouvement.label_utilisateur.key] = label
+    mvt_key_values[Mouvement.declarant.key] = declarant
+    mvt_key_values[Mouvement.compte.key] = compte
+    mvt_key_values[Mouvement.categorie.key] = categorie
+    if datebox:
+        mvt_key_values[Mouvement.date.key] = datebox
+    if depense:
+        mvt_key_values[Mouvement.depense.key] = depense
+    if recette:
+        mvt_key_values[Mouvement.recette.key] = recette
+    mvt_key_values[Mouvement.no_de_reference.key] = ref
+    mvt_key_values[Mouvement.economie.key] = economie
+    mvt_key_values[Mouvement.mois.key] = mois
+    mvt_key_values[Mouvement.fait_marquant.key] = fait
+    mvt_key_values[Mouvement.taux_remboursement.key] = tx_remboursement
+    if date_remboursement:
+        mvt_key_values[Mouvement.date_remboursement.key] = date_remboursement
+
     with btn_val:
         st.button("Valider ✅",
                   type="primary",
                   on_click=cb_valider_transaction,
-                  args=(editable, is_new, description, datebox, declarant, compte, float(depense), ref,
-                        economie, label, mois, categorie, float(recette), fait, tx_remboursement, date_remboursement),
+                  args=(editable.index, is_new, mvt_key_values),
                   width='stretch')
 
     with btn_ann:

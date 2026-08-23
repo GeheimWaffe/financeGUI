@@ -3,7 +3,7 @@ import pandas as pd
 import altair as alt
 from datetime import datetime, date, timedelta
 from sqlalchemy import select, func
-from engines import makesession  # Repris de tes imports précédents
+from database import makesession  # Repris de tes imports précédents
 from datamodel import Job, Mouvement  # Adapte le nom du module si nécessaire
 from finance_streamlit.common import PAGE_MAIN
 from functions import read_jobs
@@ -79,7 +79,7 @@ def view_log():
             tooltip=[Job.job_timestamp.name, col_mvt_valides]
         ).properties(height=250)
 
-        st.altair_chart(chart, use_container_width=True)
+        st.altair_chart(chart, width='stretch')
     else:
         st.info("Aucun mouvement généré par des jobs au cours des 30 derniers jours.")
 
@@ -90,7 +90,7 @@ def view_log():
 
     selection = st.dataframe(
         df_jobs,
-        use_container_width=True,
+        width='stretch',
         hide_index=True,
         on_select="rerun",  # Permet de capter la sélection instantanément
         selection_mode="single-row"

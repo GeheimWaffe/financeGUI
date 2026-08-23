@@ -103,14 +103,22 @@ class Mouvement(Base):
     job: Mapped[Job] = relationship(back_populates="mouvements")
 
     def __repr__(self):
-        if self.compte == None:
+        if self.compte is None:
             typ = 'Provision'
-        elif self.categorie == None:
+        elif self.categorie is None:
             typ = 'Virement'
         else:
             typ = 'Transaction'
 
         return f'{typ} {self.description!r}, Compte : {self.compte}, Catégorie : {self.categorie}, Solde : {self.get_solde()}, Provisions : {self.get_provision()}'
+
+    @validates('economie')
+    def validate_economie(self, key, value):
+        # si c'est un booléen, on applique une règle spéciale
+        if isinstance(value, bool):
+            value = 'true' if value else 'false'
+
+        return value
 
     @validates('mois')
     def validate_mois(self, key, value):
@@ -124,6 +132,14 @@ class Mouvement(Base):
             value = value.replace(day=1)
 
         return value
+
+    @validates('depense')
+    def validate_depense(self, key, value):
+        return float(value)
+
+    @validates('recette')
+    def validate_recette(self, key, value):
+        return float(value)
 
     def get_solde(self) -> float:
         result = self.recette if self.recette else 0
@@ -154,6 +170,18 @@ class Mouvement(Base):
             result.recette = self.depense
 
         return result
+
+    def set_economy(self, value: bool):
+        self.economie = 'true' if value else 'false'
+
+    def check_myself(self):
+        """ Dernières vérifications avant de sauvegarder
+        - inclut : calcul de la provision à récupérer, sur la base du taux de remboursement"""
+        if self.depense and self.taux_remboursement:
+            self.provision_recuperer = self.depense * self.taux_remboursement
+
+    def suppress_pattern(self, to_suppress: str):
+        self.label_utilisateur = self.label_utilisateur.replace(to_suppress, '')
 
 
 class VDepense(Base):
@@ -300,14 +328,12 @@ class ViewBilansAgregation(Base):
 class LabelPrettifier:
     __replacements__ = {}
 
-    def __init__(self, e: Engine):
-        if e is None:
-            self.__replacements__ = {'Paiement Par Carte X5799 ': '',
-                                     'Virement En Votre Faveur': '',
-                                     'Prelevement ': '',
-                                     'Virement Emis Web ': ''}
-        else:
-            pass
+    def __init__(self):
+        self.__replacements__ = {'Paiement Par Carte X5799 ': '',
+                                 'Paiement Par Carte X6957 ': '',
+                                 'Virement En Votre Faveur': '',
+                                 'Prelevement ': '',
+                                 'Virement Emis Web ': ''}
 
     def clean_label(self, label: str) -> str:
         result = label

@@ -11,25 +11,26 @@ if parent_dir not in sys.path:
 
 from finance_streamlit.common import PAGE_MAIN, PAGE_DASHBOARD, PAGE_MONTHLY_PROVISIONS, PAGE_YEARLY_PROVISIONS, \
     PAGE_SALARIES, PAGE_PATTERN_CHECK, PAGE_MAPS, PAGE_FACTS, PAGE_COMPTES, PAGE_CATEGORIES, PAGE_JOBS, PAGE_IMPOTS, \
-    PAGE_NEW_TRANSACTION, PAGE_EDIT_TRANSACTION, PAGE_NEW_PROVISION, PAGE_LINK, PAGE_REFUND
+    PAGE_NEW_TRANSACTION, PAGE_EDIT_TRANSACTION, PAGE_NEW_PROVISION, PAGE_LINK, PAGE_REFUND, PAGE_ERROR_LOG, \
+    render_error_log, generate_fake_log
 
-from engines import makesession
+from database import makesession
 from finance_streamlit.form_jobs import view_log
 from finance_streamlit.form_comptes import manage_comptes
 from finance_streamlit.form_categories import manage_categories
 from finance_streamlit.form_facts import show_facts
-from finance_streamlit.form_refund_tracker import show_refund_tracker
-from finance_streamlit.form_maps import manage_maps
-from finance_streamlit.form_monthly_provisions import show_monthly_provisions
+from finance_streamlit.remove_commit.form_refund_tracker import show_refund_tracker
+from finance_streamlit.remove_commit.form_maps import manage_maps
+from finance_streamlit.remove_commit.form_monthly_provisions import show_monthly_provisions
 from finance_streamlit.form_pattern_check import show_pattern_check
 from finance_streamlit.form_yearly_provisions import show_yearly_provisions
 from finance_streamlit.form_dashboard import show_dashboard
 from finance_streamlit.form_link import manage_links
-from finance_streamlit.form_salaires_new import render_salaires_page
+from finance_streamlit.form_salaires import render_salaires_page
 from form_main import show_main_form
 from form_crud_transaction import edit_transaction
 from form_crud_provision import create_provision
-from form_impots import view_gestion_impots
+from finance_streamlit.remove_commit.form_impots import view_gestion_impots
 
 # --- FILTRES
 if 'global_filters' not in st.session_state:
@@ -43,14 +44,16 @@ if 'global_filters' not in st.session_state:
                                        "reimbursable": False,
                                        "affectable": False,
                                        "deactivated": False,
-                                       "empty_transactions": False,
-                                       "deactivated": False}
+                                       "empty_transactions": False}
 
 # --- NAVIGATION PRINCIPALE ---
 if 'page' not in st.session_state:
     st.session_state.page = PAGE_MAIN
 if 'log' not in st.session_state:
     st.session_state.log = []
+if 'error_log' not in st.session_state:
+    st.session_state.error_log = []
+    generate_fake_log()
 if 'previous_page' not in st.session_state:
     st.session_state.previous_page = ''
 
@@ -98,6 +101,9 @@ with st.sidebar:
 
     if st.button(PAGE_JOBS, width='stretch'):
         st.session_state.page = PAGE_JOBS
+
+    if st.button(PAGE_ERROR_LOG, width='stretch'):
+        st.session_state.page = PAGE_ERROR_LOG
 
     st.divider()
 
@@ -150,6 +156,8 @@ if st.session_state.page == PAGE_IMPOTS:
 if st.session_state.page == PAGE_REFUND:
     with makesession() as session:
         show_refund_tracker(session)
+if st.session_state.page == PAGE_ERROR_LOG:
+    render_error_log()
 
 #--------------------------------------
 # SECTION STANDARD : AFFICHAGE DES LOGS
@@ -160,3 +168,5 @@ if len(st.session_state.log) > 0:
     with st.status("Opérations réalisées en base    : ", expanded=True):
         for l in st.session_state.log:
             st.write(l)
+
+

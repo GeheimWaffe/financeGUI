@@ -1,13 +1,14 @@
 import streamlit as st
 import sys
 import os
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta
 
 from datamodel import Mouvement
-from finance_streamlit.common import cb_set_filter, log_success, PAGE_NEW_TRANSACTION, PAGE_MAIN, PAGE_EDIT_TRANSACTION
-from functions import read_mouvements, fetch_soldes, get_type_comptes, get_categories, get_comptes, \
-    get_numeros_reference, get_jobs, JobMapper, deactivate_transactions, get_transaction, import_transaction, \
-    apply_mass_update, get_balances
+from finance_streamlit.common import cb_set_filter, log_success, PAGE_NEW_TRANSACTION, PAGE_MAIN, PAGE_EDIT_TRANSACTION, \
+    log_failure, log_detailed_error
+from functions import read_mouvements, read_soldes, get_type_comptes, get_categories, get_comptes, \
+    get_numeros_reference, get_jobs, JobMapper, deactivate_mouvement, get_transaction, insert_mouvement, \
+    update_mouvements, get_balances, cleanup_mouvements
 
 # Récupère le chemin du dossier parent (FinanceGUI)
 parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,7 +17,7 @@ parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
-from engines import makesession
+from database import makesession
 
 # Colonnes à voir dans le formulaire
 view_columns = ["index", "Label utilisateur",
@@ -45,14 +46,20 @@ def color_sur_valeur(val):
     return f'color: {color}'
 
 
+def cb_cleanup_labels(impacted_pks: list, to_suppress: str):
+    with makesession() as session:
+        try:
+            cleanup_mouvements(session, impacted_pks, to_suppress)
+            log_success(f"{len(impacted_pks)} cleaned up")
+        except Exception as e:
+            log_failure("Cleanup operation failed")
+            log_detailed_error(f"attempt to remove the pattern '{to_suppress}' from {len(impacted_pks)} mouvements", e,
+                               False)
+
+
 def cb_new_transaction():
     st.session_state.previous_page = PAGE_MAIN
     st.session_state.page = PAGE_NEW_TRANSACTION
-
-
-def cb_switch_trash_bin():
-    """ Affiche les transactions dans la corbeille, ou pas"""
-    pass
 
 
 def cb_edit_transaction():
@@ -74,35 +81,111 @@ def cb_invert_transaction():
         with makesession() as session:
             existing = get_transaction(session, st.session_state.index_mouvement)
             inverted = existing.get_inverted()
-            import_transaction(session, inverted)
-            session.commit()
+            insert_mouvement(session, inverted)
         log_success(f"Transaction {existing} inverted !")
 
 
 def cb_deactivate_transactions(pks_to_update: list[int]):
     # deactivate the transactions
     with makesession() as s:
-        deactivate_transactions(s, pks_to_update)
+        deactivate_mouvement(s, pks_to_update)
     log_success(f"Désactivation de {len(pks_to_update)} transactions")
+
+
+import numpy as np
+import pandas as pd
+
+
+def ajouter_colonne_nature_flux(
+        df: pd.DataFrame,
+        col_compte: str,
+        col_categorie: str,
+        col_nouvelle: str = "nature",
+        icone_transaction: str = "💳",
+        icone_virement: str = "↔️",
+        icone_provision: str = "🏦"
+) -> pd.DataFrame:
+    """Ajoute une colonne d'icônes à un DataFrame selon la présence d'un compte.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Le DataFrame source.
+    col_compte : str
+        Nom de la colonne contenant le compte.
+    col_nouvelle : str
+        Nom de la nouvelle colonne d'icônes à créer.
+    icone_transaction : str
+        Symbole si le compte est renseigné (transaction).
+    icone_virement : str
+        Symbole si le compte est vide/NaN (virement/déplacement).
+
+    Returns
+    -------
+    pd.DataFrame
+        Le DataFrame enrichi de sa colonne visuelle.
+    """
+    """Ajoute une colonne d'icônes en 2ème position selon la présence du compte et de la catégorie.
+
+        Logique :
+        - Compte vide -> Provision
+        - Compte présent & Catégorie vide -> Virement
+        - Compte présent & Catégorie présente -> Transaction
+        """
+    df_result = df.copy()
+
+    # Détection des présences (non nul et non chaîne vide)
+    compte_present = (
+            df_result[col_compte].notna() & (df_result[col_compte] != "")
+    )
+    categorie_presente = (
+            df_result[col_categorie].notna() & (df_result[col_categorie] != "")
+    )
+
+    # Conditions dans l'ordre de priorité
+    conditions = [
+        ~compte_present,  # 1. Compte vide
+        compte_present & ~categorie_presente,  # 2. Compte présent, catégorie vide
+        compte_present & categorie_presente,  # 3. Les deux présentés
+    ]
+
+    choix = [
+        icone_provision,
+        icone_virement,
+        icone_transaction,
+    ]
+
+    valeurs = np.select(conditions, choix, default=icone_virement)
+
+    # Insertion en 2ème position (index 1)
+    df_result.insert(loc=1, column=col_nouvelle, value=valeurs)
+
+    return df_result
 
 
 def cb_mass_update(pks_to_update: list[int]):
     # Récupération des attributs
-    template = Mouvement()
-    if st_compte in st.session_state:
-        template.compte = st.session_state[st_compte]
-    if st_categorie in st.session_state:
-        template.categorie = st.session_state[st_categorie]
-    if st_mois in st.session_state:
-        template.mois = st.session_state[st_mois]
-    if st_ref in st.session_state:
-        template.no_de_reference = st.session_state[st_ref]
+    # On collecte les valeurs
+    mvt_key_values = {}
+    mvt_key_values[Mouvement.compte.key] = st.session_state[st_compte]
+    mvt_key_values[Mouvement.categorie.key] = st.session_state[st_categorie]
+    mvt_key_values[Mouvement.mois.key] = st.session_state[st_mois]
+    mvt_key_values[Mouvement.no_de_reference.key] = st.session_state[st_ref]
+
+    # Remove the empty keys
+    empty_keys = [k for k in mvt_key_values.keys() if mvt_key_values[k] is None]
+    for k in empty_keys:
+        mvt_key_values.pop(k)
 
     # mise à jour
     with makesession() as s:
-        apply_mass_update(s, pks_to_update, template)
-        s.commit()
-        log_success(f"Update en masse {len(pks_to_update)} transactions")
+        try:
+            results = update_mouvements(s, pks_to_update, mvt_key_values, not st.session_state.test_mode)
+            for i, r in enumerate(results):
+                log_success(f"Update N°{i + 1} : {r}")
+        except Exception as e:
+            log_failure(str(e))
+            log_detailed_error(f'Attempt to bulk edit transactions', e, False)
 
 
 def show_main_form():
@@ -181,8 +264,8 @@ def show_main_form():
         with f_col4:
             job_filter = st.selectbox("Job", jobmapper.get_job_descriptions(), index=None, key=st_job_filter,
                                       on_change=cb_set_filter, args=('job', st_job_filter))
-            deactivated = st.toggle("Deactivated Transactions", value=False, key=st_deactivated_filter,
-                                    on_change=cb_set_filter, args=('deactivated', st_deactivated_filter))
+            st.toggle("Deactivated Transactions", value=False, key=st_deactivated_filter,
+                      on_change=cb_set_filter, args=('deactivated', st_deactivated_filter))
 
     # --- ZONE DE BILANS ---
     with st.expander("Soldes", expanded=False):
@@ -191,7 +274,7 @@ def show_main_form():
             selected_type = st.selectbox("Type", type_comptes, index=default_index)
 
             with makesession() as s:
-                soldes = fetch_soldes(s, selected_type)
+                soldes = read_soldes(s, selected_type)
 
             st.dataframe(data=soldes, hide_index=True,
                          column_config={"Solde Compte Actuel": st.column_config.NumberColumn(format="%.2f €")})
@@ -244,6 +327,9 @@ def show_main_form():
                                           job_id=jobmapper.get_job_id(job_filter), specific_date=date_from,
                                           deactivated=st.session_state.global_filters['deactivated'])
 
+            #Petite colonne en plus
+            df_data = ajouter_colonne_nature_flux(df_data, Mouvement.compte.name, Mouvement.categorie.name)
+
             # Couleur
             mvt_table = st.dataframe(
                 df_data.style.map(color_sur_valeur, subset=['Solde']),
@@ -260,11 +346,11 @@ def show_main_form():
             )
 
     # --- BARRE D'ACTIONS ---
-    with col_actions:
-        # GESTION DYNAMIQUE - Cas mono-ligne
-        selected_rows = mvt_table.selection.rows
-        st.session_state.index_mouvement = None
+    # GESTION DYNAMIQUE - Cas mono-ligne
+    selected_rows = mvt_table.selection.rows
+    st.session_state.index_mouvement = None
 
+    with col_actions:
         st.subheader("Actions")
         st.button("➕ New", width='stretch', on_click=cb_new_transaction)
 
@@ -298,6 +384,19 @@ def show_main_form():
 
     # CALCUL DES METRIQUES
     st.metric("Solde Total", value=df_data['Solde'].sum(), format="euro")
+
+    # Nettoyage des labels
+    st.divider()
+    st.subheader("Nettoyage des labels")
+    to_suppress = st.text_input(label="Texte à supprimer", help="Paiement par carte, etc..")
+    if len(to_suppress) > 0:
+        if st.button("Supprimer le texte", type="primary"):
+            subset = df_data.loc[df_data[Mouvement.label_utilisateur.name].str.contains(to_suppress, regex=False)]
+            st.metric("Lignes concernées", value=len(subset))
+            if len(subset) > 0:
+                impacted_pks = subset[Mouvement.index.name].to_list()
+                st.button("Voulez-vous vraiment supprimer ?", type="primary", on_click=cb_cleanup_labels,
+                          args=(impacted_pks, to_suppress))
 
     # --- STATUS BAR (FIXÉE EN BAS) ---
     st.markdown(

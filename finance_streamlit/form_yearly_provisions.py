@@ -1,6 +1,6 @@
 import streamlit as st
 from datetime import date
-from engines import makesession
+from database import makesession
 import finance_streamlit.common as c
 from functions import get_yearly_bilan
 
@@ -74,7 +74,7 @@ def show_yearly_provisions():
 
     selection_event = st.dataframe(
         df_bilan,
-        use_container_width=True,
+        width='stretch',
         hide_index=True,
         on_select="rerun",  # Force le rafraîchissement au clic pour afficher les boutons
         selection_mode="single-row",  # Autorise la sélection d'une seule ligne à la fois
@@ -105,10 +105,10 @@ def show_yearly_provisions():
         col_btn1, col_btn2, _ = st.columns([1, 1, 2])
 
         with col_btn1:
-            st.button("💰 Budgétiser Dépense", use_container_width=True, on_click=cb_new_provision_depense)
+            st.button("💰 Budgétiser Dépense", width='stretch', on_click=cb_new_provision_depense)
 
         with col_btn2:
-            st.button("📈 Budgétiser Recette", use_container_width=True, on_click=cb_new_provision_recette)
+            st.button("📈 Budgétiser Recette", width='stretch', on_click=cb_new_provision_recette)
     else:
         st.caption(
             "💡 *Cliquez sur la case à gauche d'une ligne du tableau pour faire apparaître les options de budgétisation.*")
