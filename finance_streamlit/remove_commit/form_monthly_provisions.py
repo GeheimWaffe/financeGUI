@@ -4,7 +4,7 @@ import plotly.express as px
 
 from finance_gui.__main__ import categorize_provisions
 from functions import get_provisions_for_month, makesession, get_categorized_provisions, \
-    read_mouvements, get_groups, close_provision, get_categories, calculate_over_under
+    read_mouvements_df, get_groups, close_provision, get_categories, calculate_over_under
 from datamodel import Classifier
 from common import PAGE_MAIN, custom_label_red_or_green, custom_label_month
 from datetime import date
@@ -192,9 +192,9 @@ def show_monthly_provisions():
                                                    economy_mode=not is_courant)
             df_groups.sort_values('Group', inplace=True)
 
-            df = read_mouvements(s, view=None, offset_size=20, category_filter=category,
-                                 month_filter=st.session_state.current_month,
-                                 economy_mode=not is_courant)
+            df = read_mouvements_df(s, view=None, offset_size=20, category_filter=category,
+                                    month_filter=st.session_state.current_month,
+                                    economy_mode=not is_courant)
             # Retrieve the patterns (a dataframe with classes and patterns)
             patterns = get_groups(s)
 
@@ -226,6 +226,7 @@ def show_monthly_provisions():
             st.dataframe(df_groups, width='stretch', hide_index=True)
 
         # --- TAB with the details
+        #TODO : créer une fonction de rendering qui récupère les provisions versus les dépenses pour ce groupe sur les 12 derniers mois
         with tab_groups:
             # --- Groupes de transactions
             dt_groups = st.dataframe(df, width='stretch', hide_index=True, on_select='rerun',

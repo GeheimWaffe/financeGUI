@@ -1,13 +1,15 @@
 import streamlit as st
 import sys
 import os
+import pandas as pd
+import numpy as np
 from datetime import date, timedelta
 
-from datamodel import Mouvement
+from datamodel import Mouvement, Job
 from finance_streamlit.common import cb_set_filter, log_success, PAGE_NEW_TRANSACTION, PAGE_MAIN, PAGE_EDIT_TRANSACTION, \
-    log_failure, log_detailed_error
-from functions import read_mouvements, read_soldes, get_type_comptes, get_categories, get_comptes, \
-    get_numeros_reference, get_jobs, JobMapper, deactivate_mouvement, get_transaction, insert_mouvement, \
+    log_failure, log_detailed_error, get_job_label_list
+from functions import read_mouvements_df, read_soldes, get_type_comptes, get_categories, get_comptes, \
+    get_numeros_reference, get_jobs,  deactivate_mouvement, get_transaction, insert_mouvement, \
     update_mouvements, get_balances, cleanup_mouvements
 
 # Récupère le chemin du dossier parent (FinanceGUI)
@@ -21,7 +23,8 @@ from database import makesession
 
 # Colonnes à voir dans le formulaire
 view_columns = ["index", "Label utilisateur",
-                "Catégorie", "Compte", "Date", "Mois", "Solde", "Numéro de référence", "Taux remboursement"]
+                "Catégorie", "Compte", "Date", "Mois", "Solde", "Numéro de référence", "Taux remboursement",
+                Mouvement.economie.name]
 
 # ELEMENTS DU SESSION STATE
 st_categorie = 'new_categorie'
@@ -82,7 +85,7 @@ def cb_invert_transaction():
             existing = get_transaction(session, st.session_state.index_mouvement)
             inverted = existing.get_inverted()
             insert_mouvement(session, inverted)
-        log_success(f"Transaction {existing} inverted !")
+            log_success(f"Transaction {existing} inverted !")
 
 
 def cb_deactivate_transactions(pks_to_update: list[int]):
@@ -92,8 +95,41 @@ def cb_deactivate_transactions(pks_to_update: list[int]):
     log_success(f"Désactivation de {len(pks_to_update)} transactions")
 
 
-import numpy as np
-import pandas as pd
+def ajouter_colonne_nature_economie(
+        df: pd.DataFrame,
+        col_economie: str,
+        col_nouvelle: str = "Economie ?",
+        icone_transaction: str = "🪙",
+) -> pd.DataFrame:
+    """Ajoute une colonne visuelle d'indicateur d'économie dans un DataFrame et supprime l'originale.
+
+    Cette fonction évalue la valeur de la colonne source (de type chaîne) :
+    si elle contient la valeur 'true' (sensible à la casse), l'icône fournie est appliquée.
+    Dans le cas contraire, un espace vide (" ") est assigné. La colonne d'origine est
+    ensuite retirée du DataFrame.
+
+    :param df: Le DataFrame Pandas contenant les données bancaires.
+    :param col_economie: Le nom de la colonne d'origine à évaluer (ex: 'economie').
+    :param col_nouvelle: Le nom de la nouvelle colonne visuelle. Par défaut "Economie ?".
+    :param icone_transaction: Le symbole ou symbole Unicode à afficher. Par défaut "🪙".
+    :return: Le DataFrame modifié avec la nouvelle colonne et sans l'ancienne.
+    :rtype: pd.DataFrame
+    """
+    if col_economie not in df.columns:
+        return df
+
+    # Transformation vectorisée avec np.where (ou str.lower() pour être tolérant)
+    # Si la valeur vaut 'true', on insère l'icône, sinon un espace vide
+    is_true = df[col_economie].astype(str).str.lower() == "true"
+    valeurs = is_true.map({True: icone_transaction, False: " "})
+
+    # Insertion en 3ème position (index 2)
+    df.insert(loc=2, column=col_nouvelle, value=valeurs)
+
+    # Suppression de la colonne d'origine
+    df = df.drop(columns=[col_economie])
+
+    return df
 
 
 def ajouter_colonne_nature_flux(
@@ -217,9 +253,10 @@ def show_main_form():
         # Numéros de référence
         st.session_state.nos_ref = get_numeros_reference(s, 20)
         # Jobs
-        jobs = get_jobs(s, 20)
-        jobmapper = JobMapper()
-        jobmapper.set_jobs(jobs)
+        if 'job_dict' not in st.session_state:
+            jobs = get_jobs(s, 20)
+            j: Job
+            st.session_state.job_dict = {str(j): j.job_id for j in jobs}
 
     # --- PAGE : Main ---
     # En-tête avec titre à gauche et bouton Corbeille en haut à droite
@@ -262,7 +299,7 @@ def show_main_form():
                                 on_change=cb_set_filter, args=('is_courant', st_economy_filter))
 
         with f_col4:
-            job_filter = st.selectbox("Job", jobmapper.get_job_descriptions(), index=None, key=st_job_filter,
+            job_filter = st.selectbox("Job", get_job_label_list(), index=None, key=st_job_filter,
                                       on_change=cb_set_filter, args=('job', st_job_filter))
             st.toggle("Deactivated Transactions", value=False, key=st_deactivated_filter,
                       on_change=cb_set_filter, args=('deactivated', st_deactivated_filter))
@@ -318,17 +355,18 @@ def show_main_form():
         # FILTRES - récupération
         with mouvements_container:
             with makesession() as s:
-                df_data = read_mouvements(s, view_columns, st.session_state.offset_size, st.session_state.offset,
-                                          sort_column='index', sort_order='desc',
-                                          category_filter='' if empty_cats else cat_filter,
-                                          compte_filter=compte_filter, tag_filter=tag_filter,
-                                          search_filter=search_term, reimbursable=reimb,
-                                          affectable=affect, economy_mode=economy,
-                                          job_id=jobmapper.get_job_id(job_filter), specific_date=date_from,
-                                          deactivated=st.session_state.global_filters['deactivated'])
+                df_data = read_mouvements_df(s, view_columns, st.session_state.offset_size, st.session_state.offset,
+                                             sort_column='index', sort_order='desc',
+                                             category_filter='' if empty_cats else cat_filter,
+                                             compte_filter=compte_filter, tag_filter=tag_filter,
+                                             search_filter=search_term, reimbursable=reimb,
+                                             affectable=affect, economy_mode=economy,
+                                             job_id=st.session_state.job_dict.get(job_filter, 0), specific_date=date_from,
+                                             deactivated=st.session_state.global_filters['deactivated'])
 
-            #Petite colonne en plus
+            # Petite colonne en plus
             df_data = ajouter_colonne_nature_flux(df_data, Mouvement.compte.name, Mouvement.categorie.name)
+            df_data = ajouter_colonne_nature_economie(df_data, Mouvement.economie.name)
 
             # Couleur
             mvt_table = st.dataframe(

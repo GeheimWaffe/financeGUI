@@ -2,6 +2,7 @@ import datetime
 import datetime as dt
 from datetime import date, datetime, timedelta
 from typing import Iterable
+from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import Engine, select, and_, or_, not_, MetaData, Table, Column, String, func, Date, Numeric, case
@@ -15,10 +16,25 @@ from dateutil import relativedelta
 
 from finance_streamlit.services.exceptions import RepositoryIntegrityError, RepositoryError, RepositoryOperationalError
 
+from datamodel import ImportJob
+
 
 # ---------------
 # READ functions
 # ---------------
+def get_index_from_database(s: Session) -> int:
+    value = s.scalar(select(func.max(Mouvement.no)).where(not_(Mouvement.no is None)))
+    return int(value)
+
+
+def read_map_categories(s: Session):
+    return s.scalars(select(MapCategorie)).all()
+
+
+def read_map_categories_df(s: Session, active: bool = True) -> pd.DataFrame:
+    return pd.read_sql(select(MapCategorie).where(MapCategorie.inactif == False), s.connection())
+
+
 def get_matching_keywords(e: Engine, description: str) -> list:
     """ filters all the keywords to find the ones corresponding to the description"""
     stmt = select(MapCategorie)
@@ -300,18 +316,18 @@ def get_type_comptes(s: Session) -> list:
     return result
 
 
-def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
-                    sort_order: str = 'asc',
-                    category_filter: str = None,
-                    compte_filter: str = None,
-                    month_filter: date = None,
-                    reimbursable: bool = False,
-                    affectable: bool = False, provisions: bool = False, transactions: bool = False,
-                    economy_mode: bool = False,
-                    job_id: int = 0,
-                    tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
-                    specific_date: date = None,
-                    deactivated: bool = False) -> pd.DataFrame:
+def read_mouvements_df(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
+                       sort_order: str = 'asc',
+                       category_filter: str = None,
+                       compte_filter: str = None,
+                       month_filter: date = None,
+                       reimbursable: bool = False,
+                       affectable: bool = False, provisions: bool = False, transactions: bool = False,
+                       economy_mode: bool = False,
+                       job_id: int = 0,
+                       tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
+                       specific_date: date = None,
+                       deactivated: bool = False) -> pd.DataFrame:
     """ Utilisation de l'ORM """
     if skip_columns is None:
         skip_columns = []
@@ -319,7 +335,7 @@ def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_fi
                   Mouvement.compte,
                   Mouvement.date, Mouvement.mois, Mouvement.depense, Mouvement.recette, Mouvement.provision_payer,
                   Mouvement.provision_recuperer, Mouvement.no_de_reference, Mouvement.fait_marquant,
-                  Mouvement.taux_remboursement).where(
+                  Mouvement.taux_remboursement, Mouvement.economie).where(
         Mouvement.date_out_of_bound == deactivated)
 
     if search_filter:
@@ -371,6 +387,20 @@ def read_mouvements(s: Session, view: Iterable, offset_size, offset=0, search_fi
         df = df[view]
 
     return df
+
+
+def read_mouvements(s: Session, start_date: date, end_date: date, account_name: str, transaction_only: bool = False) -> \
+        list[Mouvement]:
+    # Build the statement
+    stmt = select(Mouvement).where(
+        and_(Mouvement.date >= start_date, Mouvement.date <= end_date, Mouvement.date_out_of_bound == False)).where(
+        Mouvement.compte == account_name)
+
+    if transaction_only:
+        stmt = stmt.where(not_(and_(Mouvement.depense == None, Mouvement.recette == None)))
+
+    # execute the query
+    return s.scalars(stmt).all()
 
 
 def read_recettes(s: Session, view: Iterable, offset_size, offset=0, search_filter="", sort_column=None,
@@ -446,7 +476,7 @@ def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd
 def get_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
     """
     Récupère l'ensemble des recettes attachées à un tuple (label, date de remboursement)
-    
+
     :param parent_date_remboursement: Date de remboursement de la dépense parente
     :param parent_label: Label de la dépense parente
     :param s: la session
@@ -757,6 +787,11 @@ def get_remaining_provisioned_expenses(s: Session):
 # ---------------------------
 # INSERT or UPDATE functions
 # ---------------------------
+def create_new_job_import() -> Job:
+    """ Initialises a new job with a specific keyword"""
+    return Job(job_key=Job.type_import, job_timestamp=datetime.now())
+
+
 def insert_comptes(s: Session, new_rows, commit: bool = True) -> int:
     for row in new_rows:
         nouvel_obj = Compte(
@@ -1639,3 +1674,96 @@ def calculate_over_under(
     )
 
     return df_result
+
+
+def read_import_jobs_df(s: Session) -> pd.DataFrame:
+    """Lit la table des ImportJob et la retourne sous forme de DataFrame Pandas."""
+    query = select(ImportJob)
+    df = pd.read_sql(query, s.bind)
+    return df
+
+
+def read_import_jobs(s: Session, specific_id: int = 0) -> list[ImportJob]:
+    if specific_id == 0:
+        query = select(ImportJob).where(ImportJob.active == True)
+        return s.scalars(query).all()
+    else:
+        return [s.get_one(ImportJob, int(specific_id))]
+
+
+def save_import_job(s: Session, job_data: dict) -> None:
+    """Insère ou met à jour un ImportJob à partir d'un dictionnaire."""
+    job_id = job_data.get("id")
+    if job_id:
+        job = s.get(ImportJob, job_id)
+        if job:
+            for key, value in job_data.items():
+                if hasattr(job, key):
+                    setattr(job, key, value)
+    else:
+        job = ImportJob(type=job_data.get(ImportJob.type.name),
+                        compte=job_data.get(ImportJob.compte.name),
+                        in_folder=job_data.get(ImportJob.in_folder.name),
+                        ok_folder=job_data.get(ImportJob.ok_folder.name),
+                        ko_folder=job_data.get(ImportJob.ko_folder.name),
+                        active=job_data.get(ImportJob.active.name),
+                        logo_filename=job_data.get(ImportJob.logo_filename.name)
+                        )
+        s.add(job)
+    s.commit()
+
+
+def check_job_access(job: ImportJob) -> tuple[bool, str]:
+    """Vérifie l'accès physique au répertoire ou au document GSheets."""
+    if job.is_file:
+        if not job.in_folder:
+            return False, "Répertoire IN non renseigné."
+        path = Path(job.in_folder).expanduser()
+        if path.exists() and path.is_dir():
+            return True, f"Répertoire accessible : {path.resolve()}"
+        return False, f"Répertoire introuvable : {job.in_folder}"
+
+    elif job.is_gsheets:
+        address = job.address_gsheets
+        if address and len(str(address).strip()) > 0:
+            return True, "Adresse Google Sheets renseignée (Format valide)."
+        return False, "Adresse Google Sheets absente."
+
+    return False, "Type d'import non reconnu."
+
+
+def get_last_updates_by_account(s: Session, compte: str, jobtype: str) -> date | None:
+    """Renvoie la date d'insertion la plus récente pour un compte et un type de job donnés.
+
+    Args:
+        s (Session): Session SQLAlchemy active.
+        compte (str): Identifiant/nom du compte bancaire concerné.
+        jobtype (str): Type de job (ex: Job.type_import, Job.type_salary, etc.).
+
+    Returns:
+        date | None: La date maximale d'insertion trouvée ou None si aucun mouvement ne correspond.
+    """
+    stmt = (
+        select(func.max(Mouvement.date_insertion))
+        .join(Mouvement.job)  # Jointure vers la table 'jobs' via la relationship
+        .where(
+            Mouvement.date_out_of_bound == False,
+            Mouvement.compte == compte,
+            Job.job_key == jobtype,
+        )
+    )
+    return s.scalar(stmt)
+
+
+def equal_floats(a, b) -> bool:
+    return round(float(a), 2) == round(float(b), 2)
+
+
+def is_equal_amount_category_compte(a: Mouvement, b: Mouvement) -> bool:
+    return ((equal_floats(a.get_solde(), b.get_solde()) or equal_floats(a.get_solde_initial(),
+                                                                        b.get_solde())) and a.categorie == b.categorie and a.compte == b.compte)
+
+
+def is_equal_amount_compte(a: Mouvement, b: Mouvement) -> bool:
+    return (equal_floats(a.get_solde(), b.get_solde()) or equal_floats(a.get_solde_initial(),
+                                                                       b.get_solde())) and a.compte == b.compte

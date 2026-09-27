@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 # Adaptations des imports selon la structure de ton projet
 from datamodel import Declarant, SalaireNew, SalairePostes, SalaireComponents
-from functions import find_salary_transaction
+from functions import find_salary_transaction, create_salaries
 
 
 # =============================================================================
@@ -271,7 +271,7 @@ def render_salaires_page(session: Session):
                     col1, col2 = st.columns(2)
                     with col1:
                         if st.button("Simulate", disabled=(salary is None), width='stretch'):
-                            if salary.recette_initiale is None:
+                            if salary.recette_initiale is None or salary.recette_initiale == 0:
                                 create_salaries(session, salary.index, selected_month, True)
                                 st.toast("Simulation effectuée", icon="🧪")
                             else:
@@ -280,7 +280,7 @@ def render_salaires_page(session: Session):
                     with col2:
                         if st.button("Import Selected", type="primary", disabled=(salary is None),
                                      width='stretch'):
-                            if salary.recette_initiale is None:
+                            if salary.recette_initiale is None or salary.recette_initiale == 0:
                                 create_salaries(session, salary.index, selected_month, False)
                                 st.success("Import réussi !")
                                 return True

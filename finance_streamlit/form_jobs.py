@@ -105,6 +105,7 @@ def view_log():
         # Récupération de l'index sélectionné
         selected_index = selected_rows[0]
         selected_job_id = int(df_jobs.iloc[selected_index][Job.job_id.name])
+        selected_job_timestamp = df_jobs.iloc[selected_index][Job.job_timestamp.name]
         selected_job_type = df_jobs.iloc[selected_index][Job.job_key.name]
         selected_mvt_count = df_jobs.iloc[selected_index][col_mvt_valides]
 
@@ -125,5 +126,21 @@ def view_log():
                         st.rerun()
                     else:
                         st.error("Échec de l'opération de Retour Arrière.")
+
+            if st.button("Voir les Mouvements"):
+                selected_job = Job(job_id=selected_job_id, job_timestamp=selected_job_timestamp, job_key=selected_job_type)
+                # if not present in the dictionary, add it
+                if str(selected_job) not in st.session_state.job_dict:
+                    st.session_state.job_dict[str(selected_job)] = selected_job.job_id
+
+                # then set the global filter on it
+                st.session_state.global_filters["job"] = str(selected_job)
+
+                # then choose the movement page
+                st.session_state.page = PAGE_MAIN
+
+                # rerun
+                st.rerun()
+
     else:
         st.caption("💡 Cliquez sur une ligne du tableau pour activer l'option de Retour Arrière.")

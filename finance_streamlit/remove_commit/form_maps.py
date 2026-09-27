@@ -3,7 +3,7 @@ import pandas as pd
 from sqlalchemy import select
 from datamodel import MapCategorie
 from finance_streamlit.common import log_success, log_failure
-from functions import find_active_maps, read_mouvements, get_categories
+from functions import find_active_maps, read_mouvements_df, get_categories
 
 
 def manage_maps(session):
@@ -162,9 +162,9 @@ def manage_maps(session):
             st.error(f"Erreur : {e}")
 
     if st.button("Test the map", type='secondary'):
-        mvts = read_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
-                               offset_size=20, offset=0, search_filter=search_term, sort_column='Date',
-                               sort_order='desc')
+        mvts = read_mouvements_df(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
+                                  offset_size=20, offset=0, search_filter=search_term, sort_column='Date',
+                                  sort_order='desc')
         mvts = mvts.loc[mvts['Solde'] != 0]
         if len(mvts) > 0:
             st.dataframe(mvts, width='stretch', hide_index=True)

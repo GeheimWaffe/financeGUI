@@ -1,11 +1,11 @@
 import datetime as dt
 from database import get_pgfin_engine, get_sqlite_engine
-from datamodel import Compte, Categorie, Mouvement, Base, MapOrganisme, Job, Salaire
+from datamodel import Compte, Categorie, Mouvement, Base, MapOrganisme, Job, Salaire, ImportJob
 from sqlalchemy import select
 
 import pandas as pd
 
-from functions import read_mouvements, get_remaining_provisioned_expenses, close_provision, create_salaries, \
+from functions import read_mouvements_df, get_remaining_provisioned_expenses, close_provision, create_salaries, \
     split_mouvement, generate_provision
 
 # create the engine
@@ -138,7 +138,7 @@ def list_mouvements():
     offset_size = 30  # Default value
     offset = 0
     with makesession() as s:
-        df = read_mouvements(s, view=view_columns, offset_size=offset_size, sort_column="index", sort_order="desc")
+        df = read_mouvements_df(s, view=view_columns, offset_size=offset_size, sort_column="index", sort_order="desc")
 
     print(df)
 

@@ -21,6 +21,7 @@ PAGE_NEW_PROVISION = 'New Provision'
 PAGE_LINK = 'Link'
 PAGE_REFUND = 'Refundable Expenses'
 PAGE_ERROR_LOG = 'Error Log'
+PAGE_IMPORT_JOBS = 'Import'
 
 background_black = "#1E293B"
 background_white = "#FFFFFF"
@@ -124,6 +125,12 @@ def custom_label_month(month: date) -> str:
     """
 
 
+def get_job_label_list() -> list[str]:
+    d: dict
+    d = st.session_state.job_dict
+    return list(d.keys())
+
+
 # --------------------
 # GESTION DES ERREURS
 # --------------------
@@ -222,5 +229,5 @@ def render_error_log() -> None:
         # Action rapide pour l'utilisateur
         col_act1, col_act2 = st.columns([1, 4])
         with col_act1:
-            if st.button("📋 Copier la trace", use_container_width=True):
+            if st.button("📋 Copier la trace", width='stretch'):
                 st.toast("Trace copiée dans le presse-papier !", icon="✅")

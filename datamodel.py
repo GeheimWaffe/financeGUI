@@ -1,8 +1,8 @@
 import datetime as dt
 from datetime import datetime, date
 from typing import List, Optional
-
-from sqlalchemy import Boolean, ForeignKey, Engine
+from pathlib import Path
+from sqlalchemy import Boolean, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, relationship, mapped_column, validates
 from sqlalchemy.types import String, Integer, Date, Numeric, Float
 
@@ -22,6 +22,7 @@ class Compte(Base):
     mouvements: Mapped[List["Mouvement"]] = relationship(back_populates="compte_object", cascade="all, delete-orphan")
     map_salaires: Mapped[List["MapSalaire"]] = relationship(back_populates="compte_object",
                                                             cascade="all, delete-orphan")
+    imports: Mapped[List["ImportJob"]] = relationship(back_populates="compte_object", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"Compte Nom={self.compte!r}, Minuscule={self.compte_minuscule!r}, Type={self.compte_type!r}"
@@ -60,7 +61,7 @@ class Job(Base):
     mouvements: Mapped[List["Mouvement"]] = relationship(back_populates="job", cascade="all, delete-orphan")
 
     def __repr__(self):
-        return f'Job of type {self.job_key}, id {self.job_id!r}, timestamp {self.job_timestamp!r}'
+        return f'Job id {self.job_id!r} | timestamp {self.job_timestamp.strftime('%d/%m/%Y %H:%M')} | type {self.job_key}'
 
 
 class Mouvement(Base):
@@ -141,6 +142,9 @@ class Mouvement(Base):
     def validate_recette(self, key, value):
         return float(value)
 
+    def is_cheque(self) -> bool:
+        return self.no_de_reference is not None
+
     def get_solde(self) -> float:
         result = self.recette if self.recette else 0
         result -= self.depense if self.depense else 0
@@ -150,6 +154,15 @@ class Mouvement(Base):
         result = self.provision_recuperer if self.provision_recuperer else 0
         result -= self.provision_payer if self.provision_payer else 0
         return float(result)
+
+    def get_depense_initiale(self) -> float:
+        return 0 if self.depense_initiale is None else self.depense_initiale
+
+    def get_recette_initiale(self) -> float:
+        return 0 if self.recette_initiale is None else self.recette_initiale
+
+    def get_solde_initial(self) -> float:
+        return self.get_recette_initiale() - self.get_depense_initiale()
 
     def get_inverted(self):
         result = Mouvement()
@@ -343,17 +356,6 @@ class LabelPrettifier:
         return result
 
 
-# définir une fonction de classification
-
-from typing import Optional
-from sqlalchemy import Integer, Float, String
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-
-
-class Base(DeclarativeBase):
-    pass
-
-
 class Impot(Base):
     __tablename__ = 'impots'  # Adapte le nom de la table si nécessaire
 
@@ -395,16 +397,6 @@ class Impot(Base):
 
     def __repr__(self) -> str:
         return f"<Impot(id_impot={self.id_impot}, annee={self.annee})>"
-
-
-from datetime import date
-from typing import List, Optional
-from sqlalchemy import ForeignKey, Integer, String, Date, Float
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-
-
-class Base(DeclarativeBase):
-    pass
 
 
 class Declarant(Base):
@@ -479,3 +471,119 @@ class SalaireComponents(Base):
 
     def __repr__(self) -> str:
         return f"<SalaireComponent(id={self.id_component}, id_salaire={self.id_salaire}, id_poste={self.id_poste}, valeur={self.valeur})>"
+
+
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+
+    # --- CONSTANTES ---
+    VALID_TYPES = {"CA", "Boursorama", "Google Sheets"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    type: Mapped[str] = mapped_column(
+        String, nullable=False, comment="fichier ou GSheets"
+    )
+    compte: Mapped[str] = mapped_column(
+        'Compte', ForeignKey("compte_types.compte"), nullable=True
+    )
+
+    # Paramètres Google Sheets
+    address_gsheets: Mapped[Optional[str]] = mapped_column(
+        "address_gsheets", String, nullable=True
+    )
+    page_gsheets: Mapped[Optional[str]] = mapped_column(
+        "page_gsheets", String, nullable=True
+    )
+    key_google: Mapped[Optional[str]] = mapped_column(
+        "key_google", String, nullable=True
+    )
+
+    # Paramètres Fichiers
+    in_folder: Mapped[Optional[str]] = mapped_column(
+        "in_folder", String, nullable=True
+    )
+    ok_folder: Mapped[Optional[str]] = mapped_column(
+        "ok_folder", String, nullable=True
+    )
+    ko_folder: Mapped[Optional[str]] = mapped_column(
+        "ko_folder", String, nullable=True
+    )
+
+    # État et Asset
+    active: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    logo_filename: Mapped[Optional[str]] = mapped_column(
+        "logo_filename", String, nullable=True, comment="Ex: boursorama.png"
+    )
+
+    # relationship
+    compte_object: Mapped[Compte] = relationship(back_populates='imports')
+
+    # --- VALIDATION DU TYPE ---
+    @validates("type")
+    def validate_type(self, key: str, value: str) -> str:
+        """Garantit que le type d'import appartient strictement à la liste autorisée."""
+        if value not in self.VALID_TYPES:
+            raise ValueError(
+                f"Type d'import invalide : '{value}'. "
+                f"Les valeurs autorisées sont : {', '.join(sorted(self.VALID_TYPES))}"
+            )
+        return value
+
+    # --- PROPRIÉTÉS CALCULÉES ---
+    @property
+    def is_file(self) -> bool:
+        """Renvoie True si l'import repose sur un fichier local (CA ou Boursorama)."""
+        return self.type in {"CA", "Boursorama"}
+
+    @property
+    def is_gsheets(self) -> bool:
+        """Renvoie True si l'import provient d'une feuille Google Sheets."""
+        return self.type == "Google Sheets"
+
+    @property
+    def pending_count(self) -> int:
+        """Renvoie le nombre d'éléments en attente d'importation.
+
+        - Nombre de fichiers présents dans `in_folder` si l'import est de type
+        fichier local.
+        - 1 si l'import est de type Google Sheets.
+        - 0 dans tous les autres cas ou si le dossier source n'existe pas.
+        """
+        if self.is_file:
+            if not self.in_folder:
+                return 0
+            folder = Path(self.in_folder)
+            if not folder.exists() or not folder.is_dir():
+                return 0
+            # Compte uniquement les fichiers réels présents dans le répertoire
+            return sum(1 for item in folder.iterdir() if item.is_file())
+
+        if self.is_gsheets:
+            return 1
+
+        return 0
+
+    def __repr__(self) -> str:
+        """Représentation fidèle et contextualisée de l'instance ImportJob."""
+        state = "active" if self.active else "disabled"
+
+        if self.is_gsheets:
+            target_info = (
+                f"page='{self.page_gsheets or 'N/A'}'"
+                f", key='{self.key_google[:8]}...' "
+                if self.key_google
+                else f"page='{self.page_gsheets or 'N/A'}'"
+            )
+        else:
+            target_info = (
+                f"in='{self.in_folder or 'N/A'}'"
+                f", pending={self.pending_count}"
+            )
+
+        return (
+            f"<ImportJob(id={self.id}, account='{self.compte}', type='{self.type}', "
+            f"status={state}, {target_info})>"
+        )
+

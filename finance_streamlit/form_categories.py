@@ -3,7 +3,7 @@ import pandas as pd
 from sqlalchemy import select
 from datamodel import Categorie
 from finance_streamlit.common import log_success, log_detailed_error, log_failure
-from functions import read_mouvements, update_categories, insert_categories
+from functions import read_mouvements_df, update_categories, insert_categories
 
 
 def manage_categories(session):
@@ -82,9 +82,9 @@ def manage_categories(session):
     # --- CHECK IF CATEGORY HAS TRANSACTIONS
     category = st.selectbox("Test a category", options=df_current[Categorie.categorie.name].tolist(), index=None)
     if category:
-        mvts = read_mouvements(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
-                               offset_size=20, offset=0, category_filter=category, sort_column='Date',
-                               sort_order='desc')
+        mvts = read_mouvements_df(session, view=['index', 'Description', 'Catégorie', 'Solde', 'Date', 'Mois'],
+                                  offset_size=20, offset=0, category_filter=category, sort_column='Date',
+                                  sort_order='desc')
         if len(mvts) > 0:
             st.dataframe(mvts, width='stretch', hide_index=True)
         else:

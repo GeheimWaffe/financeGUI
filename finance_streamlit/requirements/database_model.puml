@@ -1,0 +1,231 @@
+@startuml
+' --- Configuration visuelle Gresham Manor ---
+hide empty members
+skinparam class {
+    BackgroundColor white
+    ArrowColor #2C3E50
+    BorderColor #2C3E50
+}
+skinparam package {
+    BackgroundColor #F8F9FA
+    BorderColor #BDC3C7
+}
+
+package "Référentiels & Configurations" {
+    class Compte {
+        + **compte** : String {PK}
+        + compte_minuscule : String
+        + compte_type : String
+        + compte_actif : Boolean
+    }
+
+    class Categorie {
+        + **categorie** : String {PK}
+        + categorie_groupe : String
+        + categorie_order : Integer
+        + provision_type : String
+    }
+
+    class Job {
+        + **job_id** : Integer {PK}
+        + job_key : String
+        + job_timestamp : DateTime
+        + job_mois : Date
+    }
+
+    class MapCategorie {
+        + **keyword** : String {PK}
+        + categorie : String {FK}
+        + declarant : String
+        + organisme : String
+        + monthshift : Integer
+        + inactif : Boolean
+        + employeur : String
+    }
+
+    class MapSalaire {
+        + **map_salaire_id** : Integer {PK}
+        + pattern : String
+        + declarant : String
+        + compte : String {FK}
+        + active : Boolean
+        + last_job_id : Integer
+    }
+
+    class MapOrganisme {
+        + **keyword** : String {PK}
+        + organisme : String
+    }
+
+    class Classifier {
+        + **patterns** : String {PK}
+        + classes : String
+    }
+
+    class ImportJob {
+        + **id_import** : Integer {PK}
+        + import_type : String {File|GSheets}
+        + gsheets_address : String
+        + gsheets_page : String
+        + ghseets_key : String
+        + in_folder : String
+        + ok_folder : String
+        + ko_folder : String
+        )
+    }
+}
+
+package "Core - Mouvements Bancaires" {
+    class Mouvement {
+        + **index** : Integer {PK}
+        + date : Date
+        + description : String
+        + recette : Numeric
+        + depense : Numeric
+        + compte : String {FK}
+        + categorie : String {FK}
+        + economie : String
+        + regle : String
+        + mois : Date
+        + date_insertion : Date
+        + provision_payer : Numeric
+        + provision_recuperer : Numeric
+        + date_remboursement : Date
+        + organisme : String
+        + date_out_of_bound : Boolean
+        + taux_remboursement : Numeric
+        + fait_marquant : String
+        + no : Integer
+        + no_de_reference : String
+        + index_parent : Integer
+        + depense_initiale : Numeric
+        + recette_initiale : Numeric
+        + label_utilisateur : String
+        + job_id : Integer {FK}
+        + declarant : String
+        + employeur : String
+        --
+        + get_solde() : Float
+        + get_provision() : Float
+        + get_inverted() : Mouvement
+        + set_economy(value)
+        + check_myself()
+        + suppress_pattern(to_suppress)
+    }
+}
+
+package "Module Salaires (Modèle Référentiel)" {
+    class Declarant {
+        + **id_declarant** : Integer {PK}
+        + declarant : String
+    }
+
+    class SalaireNew {
+        + **id_salaire** : Integer {PK}
+        + mois : Date
+        + id_declarant : Integer {FK}
+        + entreprise : String
+    }
+
+    class SalairePostes {
+        + **id_poste** : Integer {PK}
+        + poste : String
+        + poste_groupe : String
+    }
+
+    class SalaireComponents {
+        + **id_component** : Integer {PK}
+        + id_salaire : Integer {FK}
+        + id_poste : Integer {FK}
+        + valeur : Float
+    }
+
+    class Salaire {
+        + **index** : Integer {PK}
+        + categorie : String
+        + poste : String
+        + mois : Date
+        + valeur : String
+        + valeur_numerique : Numeric
+    }
+}
+
+package "Fiscalité" {
+    class Impot {
+        + **id_impot** : Integer {PK}
+        + annee : Integer
+        + revenu_imposable_1 : Float
+        + revenu_imposable_2 : Float
+        + impot_avant_reduction : Float
+        + dons : Float
+        + impot_proportionnel : Float
+        + prelevement_forfaitaire : Float
+        + emploi_salarie : Float
+        + tx_deduction_emploi : Float
+        + csg : Float
+        + dons_deductible : Float
+        + retenue_source : Float
+        + acompte : Float
+        + avance : Float
+        + prelevements_sociaux : Float
+        + syndicat_deductible : Float
+    }
+}
+
+package "Vues Métier (SGBD Views)" {
+    class VDepense <<View>> {
+        + **index** : Integer {PK}
+        + date_remboursement : Date
+        + categorie : String
+        + description : String
+        + depense : Float
+        + recette : Float
+        + du_by_remboursement : Float
+        + recette_by_remboursement : Float
+        + date_operation : Date
+        + mois : Date
+        + organisme : String
+    }
+
+    class ViewBilansAgregation <<View>> {
+        + **Catégorie** : String {PK}
+        + **Mois** : Date {PK}
+        + Catégorie_Groupe : String
+        + Catégorie_Order : Integer
+        + Type_Provision : String
+        + Mois_Year : Float
+        + Recette_Courante : Float
+        + Recette_Courante_Provisionnée : Float
+        + Recette_Courante_Provisionnée_restante : Float
+        + Dépense_Courante : Float
+        + Dépense_Courante_Provisionnée : Float
+        + Dépense_Courante_Provisionnée_non_épuisée : Float
+        + Recette_Economisee : Float
+        + Recette_Economisée_Provisionnée : Float
+        + Recette_Economisée_Provisionnée_restante : Float
+        + Dépense_Economisee : Float
+        + Dépense_Economisée_Provisionnée : Float
+        + Dépense_Economisée_Provisionnée_restante : Float
+        + Solde_Courant_Provisionné : Float
+        + Solde_Courant : Float
+        + Solde_Courant_plus_Provision : Float
+        + Solde_Total : Float
+        + Solde_Total_plus_Provision : Float
+    }
+}
+
+' --- Relations & Cardinalités ---
+Compte "1" -- "0..*" Mouvement : "compte_types.compte"
+Categorie "1" -- "0..*" Mouvement : "categories_groupes.catégorie"
+Job "1" -- "0..*" Mouvement : "jobs.job_id"
+
+Categorie "1" -- "0..*" MapCategorie : "maps"
+Compte "1" -- "0..*" MapSalaire : "map_salaires"
+
+Declarant "1" -- "0..*" SalaireNew : "salaires"
+SalaireNew "1" -- "0..*" SalaireComponents : "components"
+SalairePostes "1" -- "0..*" SalaireComponents : "components"
+
+ImportJob "0..*" -- "1" Compte : "compte_types.import_job"
+
+@enduml

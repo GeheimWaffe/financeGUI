@@ -12,7 +12,7 @@ if parent_dir not in sys.path:
 from finance_streamlit.common import PAGE_MAIN, PAGE_DASHBOARD, PAGE_MONTHLY_PROVISIONS, PAGE_YEARLY_PROVISIONS, \
     PAGE_SALARIES, PAGE_PATTERN_CHECK, PAGE_MAPS, PAGE_FACTS, PAGE_COMPTES, PAGE_CATEGORIES, PAGE_JOBS, PAGE_IMPOTS, \
     PAGE_NEW_TRANSACTION, PAGE_EDIT_TRANSACTION, PAGE_NEW_PROVISION, PAGE_LINK, PAGE_REFUND, PAGE_ERROR_LOG, \
-    render_error_log, generate_fake_log
+    render_error_log, generate_fake_log, PAGE_IMPORT_JOBS
 
 from database import makesession
 from finance_streamlit.form_jobs import view_log
@@ -27,6 +27,7 @@ from finance_streamlit.form_yearly_provisions import show_yearly_provisions
 from finance_streamlit.form_dashboard import show_dashboard
 from finance_streamlit.form_link import manage_links
 from finance_streamlit.form_salaires import render_salaires_page
+from finance_streamlit.form_import import render_import_interface
 from form_main import show_main_form
 from form_crud_transaction import edit_transaction
 from form_crud_provision import create_provision
@@ -68,6 +69,9 @@ with st.sidebar:
     # Menu de navigation principal
     if st.button(PAGE_DASHBOARD, width='stretch'):
         st.session_state.page = PAGE_DASHBOARD
+
+    if st.button(PAGE_IMPORT_JOBS, width='stretch'):
+        st.session_state.page = PAGE_IMPORT_JOBS
 
     if st.button(PAGE_MAIN, icon="🏠", width='stretch'):
         st.session_state.page = PAGE_MAIN
@@ -158,6 +162,9 @@ if st.session_state.page == PAGE_REFUND:
         show_refund_tracker(session)
 if st.session_state.page == PAGE_ERROR_LOG:
     render_error_log()
+if st.session_state.page == PAGE_IMPORT_JOBS:
+    with makesession() as s:
+        render_import_interface(s)
 
 #--------------------------------------
 # SECTION STANDARD : AFFICHAGE DES LOGS

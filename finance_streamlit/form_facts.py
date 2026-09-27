@@ -3,7 +3,7 @@ import datetime
 from dateutil.relativedelta import relativedelta
 # Importez vos fonctions backend ici
 from database import makesession
-from functions import read_mouvements
+from functions import read_mouvements_df
 from common import custom_label_month
 
 
@@ -40,7 +40,7 @@ def show_facts():
     # On récupère les données basées sur l'état actuel de session_state
     try:
         with makesession() as s:
-            df = read_mouvements(
+            df = read_mouvements_df(
                 s,
                 ['Date', 'Label utilisateur', 'Fait marquant'],
                 offset_size=100,
