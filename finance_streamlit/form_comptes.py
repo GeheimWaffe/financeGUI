@@ -3,14 +3,14 @@ import pandas as pd
 from sqlalchemy import select
 from datamodel import Compte
 from finance_streamlit.common import log_success, log_failure, log_detailed_error
-from functions import get_type_comptes, insert_comptes, update_categories, update_comptes
+from functions import read_type_comptes, insert_comptes, update_categories, update_comptes
 
 
 def manage_comptes(session):
     st.title("🏦 Configuration des Comptes")
 
     #1. Récupération du référentiel
-    type_comptes = get_type_comptes(session)
+    type_comptes = read_type_comptes(session)
 
     # 1. Chargement des données
     df_current = pd.read_sql(select(Compte).order_by(Compte.compte), session.connection())

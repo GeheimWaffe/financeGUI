@@ -104,6 +104,8 @@ package "Core - Mouvements Bancaires" {
         + job_id : Integer {FK}
         + declarant : String
         + employeur : String
+        + Remboursement abandonné : Boolean
+        + Date abandon remboursement : Date
         --
         + get_solde() : Float
         + get_provision() : Float

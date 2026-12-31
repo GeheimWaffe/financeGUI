@@ -8,8 +8,8 @@ from datetime import date, timedelta
 from datamodel import Mouvement, Job
 from finance_streamlit.common import cb_set_filter, log_success, PAGE_NEW_TRANSACTION, PAGE_MAIN, PAGE_EDIT_TRANSACTION, \
     log_failure, log_detailed_error, get_job_label_list
-from functions import read_mouvements_df, read_soldes, get_type_comptes, get_categories, get_comptes, \
-    get_numeros_reference, get_jobs,  deactivate_mouvement, get_transaction, insert_mouvement, \
+from functions import read_mouvements_df, read_soldes, read_type_comptes, read_categories, read_comptes, \
+    get_numeros_reference, get_jobs, deactivate_mouvement, read_transaction, insert_mouvement, \
     update_mouvements, get_balances, cleanup_mouvements
 
 # Récupère le chemin du dossier parent (FinanceGUI)
@@ -42,6 +42,7 @@ st_reimbursable_filter = 'main_widget_reimbursable'
 st_affectable_filter = 'main_widget_affectable'
 st_economy_filter = 'main_widget_economy'
 st_deactivated_filter = 'main_widget_deactivated'
+st_mois_filter = 'main_widget_mois'
 
 
 def color_sur_valeur(val):
@@ -82,7 +83,7 @@ def cb_link():
 def cb_invert_transaction():
     if not st.session_state.index_mouvement is None:
         with makesession() as session:
-            existing = get_transaction(session, st.session_state.index_mouvement)
+            existing = read_transaction(session, st.session_state.index_mouvement)
             inverted = existing.get_inverted()
             insert_mouvement(session, inverted)
             log_success(f"Transaction {existing} inverted !")
@@ -136,10 +137,12 @@ def ajouter_colonne_nature_flux(
         df: pd.DataFrame,
         col_compte: str,
         col_categorie: str,
+        col_economie: str,
         col_nouvelle: str = "nature",
         icone_transaction: str = "💳",
         icone_virement: str = "↔️",
-        icone_provision: str = "🏦"
+        icone_provision: str = "🏦",
+        icone_economie: str = "🪙"
 ) -> pd.DataFrame:
     """Ajoute une colonne d'icônes à un DataFrame selon la présence d'un compte.
 
@@ -193,8 +196,15 @@ def ajouter_colonne_nature_flux(
 
     valeurs = np.select(conditions, choix, default=icone_virement)
 
+    # Transformation vectorisée avec np.where (ou str.lower() pour être tolérant)
+    # Si la valeur vaut 'true', on insère l'icône, sinon un espace vide
+    is_true = df[col_economie].astype(str).str.lower() == "true"
+    valeurs2 = is_true.map({True: icone_economie, False: " "})
+
+    valeurfinale = valeurs + valeurs2
+
     # Insertion en 2ème position (index 1)
-    df_result.insert(loc=1, column=col_nouvelle, value=valeurs)
+    df_result.insert(loc=1, column=col_nouvelle, value=valeurfinale)
 
     return df_result
 
@@ -241,17 +251,18 @@ def show_main_form():
     st.session_state[st_affectable_filter] = st.session_state.global_filters['affectable']
     st.session_state[st_economy_filter] = st.session_state.global_filters['is_courant']
     st.session_state[st_deactivated_filter] = st.session_state.global_filters['deactivated']
+    st.session_state[st_mois_filter] = st.session_state.global_filters['current_month']
 
     # Type de comptes
     with makesession() as s:
-        type_comptes = get_type_comptes(s)
+        type_comptes = read_type_comptes(s)
         default_index = type_comptes.index('Courant')
-        categories = get_categories(s)
+        categories = read_categories(s)
         cat_list = [c.categorie for c in categories]
-        comptes = get_comptes(s)
+        comptes = read_comptes(s)
         compte_list = [c.compte for c in comptes]
         # Numéros de référence
-        st.session_state.nos_ref = get_numeros_reference(s, 20)
+        st.session_state.nos_ref = get_numeros_reference(s)
         # Jobs
         if 'job_dict' not in st.session_state:
             jobs = get_jobs(s, 20)
@@ -283,18 +294,17 @@ def show_main_form():
         with f_col1:
             cat_filter = st.selectbox("Catégorie", cat_list, index=None, key=st_categorie_filter,
                                       on_change=cb_set_filter, args=('category', st_categorie_filter))
-            reimb = st.checkbox("Reimbursable Expenses", key=st_reimbursable_filter, on_change=cb_set_filter,
-                                args=('reimbursable', st_reimbursable_filter))
             date_from = st.date_input("Date", value=None)
 
         with f_col2:
             compte_filter = st.selectbox("Compte", compte_list, index=None, key=st_compte_filter,
                                          on_change=cb_set_filter, args=('compte', st_compte_filter))
-            affect = st.checkbox("Affectable Payments")
+            month_filter = st.date_input("Mois", key=st_mois_filter, on_change=cb_set_filter, args=('current_month', st_mois_filter))
 
         with f_col3:
             tag_filter = st.selectbox("Réf.", st.session_state.nos_ref, index=None, key=st_ref_filter,
                                       on_change=cb_set_filter, args=('reference', st_ref_filter))
+            amount_filter = st.number_input("Montant", step=0.01)
             economy = st.toggle("Economy Mode", value=False, key=st_economy_filter,
                                 on_change=cb_set_filter, args=('is_courant', st_economy_filter))
 
@@ -306,22 +316,12 @@ def show_main_form():
 
     # --- ZONE DE BILANS ---
     with st.expander("Soldes", expanded=False):
-        col_solde, col_balance = st.columns([1, 1])
-        with col_solde:
-            selected_type = st.selectbox("Type", type_comptes, index=default_index)
+        st.text('Balances')
+        st.space()
+        with makesession() as s:
+            balances = get_balances(s, date.today() - timedelta(weeks=12))
 
-            with makesession() as s:
-                soldes = read_soldes(s, selected_type)
-
-            st.dataframe(data=soldes, hide_index=True,
-                         column_config={"Solde Compte Actuel": st.column_config.NumberColumn(format="%.2f €")})
-        with col_balance:
-            st.text('Balances')
-            st.space()
-            with makesession() as s:
-                balances = get_balances(s, date.today() - timedelta(weeks=12))
-
-            st.dataframe(data=balances, hide_index=True)
+        st.dataframe(data=balances, hide_index=True)
 
     st.divider()
 
@@ -359,14 +359,16 @@ def show_main_form():
                                              sort_column='index', sort_order='desc',
                                              category_filter='' if empty_cats else cat_filter,
                                              compte_filter=compte_filter, tag_filter=tag_filter,
-                                             search_filter=search_term, reimbursable=reimb,
-                                             affectable=affect, economy_mode=economy,
-                                             job_id=st.session_state.job_dict.get(job_filter, 0), specific_date=date_from,
+                                             search_filter=search_term, economy_mode=economy,
+                                             job_id=st.session_state.job_dict.get(job_filter, 0),
+                                             specific_date=date_from,
+                                             specific_month=month_filter,
+                                             specific_amount=amount_filter,
                                              deactivated=st.session_state.global_filters['deactivated'])
 
             # Petite colonne en plus
-            df_data = ajouter_colonne_nature_flux(df_data, Mouvement.compte.name, Mouvement.categorie.name)
-            df_data = ajouter_colonne_nature_economie(df_data, Mouvement.economie.name)
+            df_data = ajouter_colonne_nature_flux(df_data, Mouvement.compte.name, Mouvement.categorie.name,
+                                                  Mouvement.economie.name)
 
             # Couleur
             mvt_table = st.dataframe(

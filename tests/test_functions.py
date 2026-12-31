@@ -4,8 +4,8 @@ from sqlalchemy.orm import Session
 from datamodel import ViewBilansAgregation
 from database import get_pgfin_engine
 
-from functions import get_yearly_realise, get_groups_of_category, get_grouped_transactions, get_grouped_transactions, \
-    find_salary_transaction, create_salaries, get_categorized_provisions, spread_over_year, calculate_over_under
+from functions import read_yearly_realise, read_groups_of_category, read_grouped_transactions, read_grouped_transactions, \
+    find_salary_transaction, create_salaries, read_categorized_provisions, spread_over_year, calculate_over_under
 from finance_streamlit.form_crud_provision import get_provisions_for_year
 
 from datetime import date, timedelta
@@ -13,7 +13,7 @@ import pandas as pd
 from unittest.mock import MagicMock, patch
 
 # Adapte l'import selon l'emplacement réel de ta fonction
-from functions import get_yearly_bilan
+from functions import read_yearly_bilan
 
 
 class TestSoldes(TestCase):
@@ -25,7 +25,7 @@ class TestSoldes(TestCase):
             period_end = date.today()
             period_begin = period_end - timedelta(days=30)
 
-            df = get_grouped_transactions(session, 'Courant', period_begin, period_end)
+            df = read_grouped_transactions(session, 'Courant', period_begin, period_end)
 
         print(df)
 
@@ -34,7 +34,7 @@ class TestSoldes(TestCase):
             period_end = date.today()
             period_begin = period_end - timedelta(days=30)
 
-            df = get_grouped_transactions(session, 'Courant', period_begin, period_end)
+            df = read_grouped_transactions(session, 'Courant', period_begin, period_end)
 
         print(df)
         print(df.loc['Crédit Agricole'])
@@ -44,7 +44,7 @@ class TestSoldes(TestCase):
             period_end = date.today()
             period_begin = period_end - timedelta(days=30)
 
-            df = get_grouped_transactions(session, 'Economies', period_begin, period_end)
+            df = read_grouped_transactions(session, 'Economies', period_begin, period_end)
 
         print(df.loc['Livret A'])
 
@@ -55,7 +55,7 @@ class TestGetRealise(TestCase):
 
     def test_get_yearly_realise_depense(self):
         with Session(self.engine) as session:
-            df = get_yearly_realise(session, False, True, False, 'Cotisations Assurance', 2025)
+            df = read_yearly_realise(session, False, True, False, 'Cotisations Assurance', 2025)
 
             self.assertEqual(len(df), 12, 'Could not find 12 rows')
             self.assertTrue('Dépense' in df.columns, 'Could not find column Dépense')
@@ -64,7 +64,7 @@ class TestGetRealise(TestCase):
 
     def test_get_yearly_provisionne_depense(self):
         with Session(self.engine) as session:
-            df = get_yearly_realise(session, True, True, False, 'Cotisations Assurance', 2025)
+            df = read_yearly_realise(session, True, True, False, 'Cotisations Assurance', 2025)
 
             self.assertEqual(len(df), 12, 'Could not find 12 rows')
             self.assertTrue('Dépense Provisionnée' in df.columns, 'Could not find column Dépense Provisionnée')
@@ -73,7 +73,7 @@ class TestGetRealise(TestCase):
 
     def test_get_yearly_realise_depense_with_group(self):
         with Session(self.engine) as session:
-            df = get_yearly_realise(session, False, True, False, 'Cotisations Assurance', 2025, 'Protection Juridique')
+            df = read_yearly_realise(session, False, True, False, 'Cotisations Assurance', 2025, 'Protection Juridique')
 
             self.assertEqual(len(df), 12, 'Could not find 12 rows')
             self.assertTrue('Dépense' in df.columns, 'Could not find column Dépense')
@@ -82,7 +82,7 @@ class TestGetRealise(TestCase):
 
     def test_get_yearly_provisionne_depense_with_group(self):
         with Session(self.engine) as session:
-            df = get_yearly_realise(session, True, True, False, 'Cotisations Assurance', 2025, 'Protection Juridique')
+            df = read_yearly_realise(session, True, True, False, 'Cotisations Assurance', 2025, 'Protection Juridique')
 
             self.assertEqual(len(df), 12, 'Could not find 12 rows')
             self.assertTrue('Dépense Provisionnée' in df.columns, 'Could not find column Dépense Provisionnée')
@@ -91,7 +91,7 @@ class TestGetRealise(TestCase):
 
     def test_get_yearly_realise_recette(self):
         with Session(self.engine) as session:
-            df = get_yearly_realise(session, False, False, False, 'Salaire', 2025)
+            df = read_yearly_realise(session, False, False, False, 'Salaire', 2025)
 
             self.assertEqual(len(df), 12, 'Could not find 12 rows')
             self.assertTrue('Recette' in df.columns, 'Could not find column Recette')
@@ -105,7 +105,7 @@ class TestGetGroups(TestCase):
 
     def test_get_groups_of_category(self):
         with Session(self.engine) as session:
-            df = get_groups_of_category(session, 'Cotisations Assurance', 2025)
+            df = read_groups_of_category(session, 'Cotisations Assurance', 2025)
 
             print(df)
 
@@ -120,7 +120,7 @@ class TestGetSalary(TestCase):
 class TestGetCategorized(TestCase):
     def test_get_provisions(self):
         with Session(get_pgfin_engine()) as session:
-            result = get_categorized_provisions(session, 'Cotisations Assurance', date(2026, 5, 1), 1, False)
+            result = read_categorized_provisions(session, 'Cotisations Assurance', date(2026, 5, 1), 1, False)
         print(result)
 
     def test_get_categories(self):
@@ -145,7 +145,7 @@ class TestGetYearlyBilan1(TestCase):
     def test_get_yearly_bilan(self):
         e = get_pgfin_engine()
         with Session(e) as session:
-            result = get_yearly_bilan(session, 2027, True)
+            result = read_yearly_bilan(session, 2027, True)
             print(result.columns)
 
 class TestDataframeManipulations(TestCase):

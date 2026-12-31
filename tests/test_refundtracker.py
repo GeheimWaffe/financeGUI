@@ -3,7 +3,7 @@ from unittest import TestCase
 import datetime as dt
 from sqlalchemy.orm import Session
 from database import get_pgfin_engine
-from functions import get_refundable_expenses
+from functions import read_refundable_expenses
 
 
 class TestIO(TestCase):
@@ -12,7 +12,7 @@ class TestIO(TestCase):
         self.session = Session(self.eng)
 
     def test_refundable_expenses(self):
-        df = get_refundable_expenses(self.session, False)
+        df = read_refundable_expenses(self.session, False)
         print(df)
 
 

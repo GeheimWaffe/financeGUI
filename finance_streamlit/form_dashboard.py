@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.express as px
 from datetime import date, timedelta
 from database import makesession
-from functions import get_type_comptes, get_grouped_transactions, get_grouped_transactions
+from functions import read_type_comptes, read_grouped_transactions, read_grouped_transactions
 
 
 def show_dashboard():
@@ -20,7 +20,7 @@ def show_dashboard():
         with col_type:
             # Récupération des types via ta fonction
             with makesession() as s:
-                types_disponibles = get_type_comptes(s)
+                types_disponibles = read_type_comptes(s)
             default_index = types_disponibles.index("Courant") if "Courant" in types_disponibles else 0
             selected_type = st.selectbox("Type de compte", options=types_disponibles, index=default_index)
 
@@ -33,7 +33,7 @@ def show_dashboard():
     # --- 2. RÉCUPÉRATION DES DONNÉES ---
     # On appelle ta fonction de regroupement
     with makesession() as s:
-        df = get_grouped_transactions(s, selected_type, start_date, end_date)
+        df = read_grouped_transactions(s, selected_type, start_date, end_date)
 
     if df.empty:
         st.warning("Aucune donnée trouvée pour cette période.")

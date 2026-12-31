@@ -19,13 +19,13 @@ import pandas as pd
 # Imports from data model
 # New
 from datamodel import Mouvement, MapCategorie, Classifier
-from functions import get_comptes, get_type_comptes, read_mouvements_df, get_groups, get_categorized_provisions, \
-    insert_mouvement, get_categories, get_events, get_transaction, get_yearly_realise, get_groups_of_category, \
-    get_solde, get_remaining_provisioned_expenses, close_provision, create_salaries, \
-    save_capital_reimbursements, get_provisions_for_month, deactivate_mouvement, \
-    update_mouvements, import_keyword, get_matching_keywords, get_keywords, simple_split, split_mouvement, split_number, \
+from functions import read_comptes, read_type_comptes, read_mouvements_df, read_groups, read_categorized_provisions, \
+    insert_mouvement, read_categories, read_events, read_transaction, read_yearly_realise, read_groups_of_category, \
+    read_solde, read_remaining_provisioned_expenses, close_provision, create_salaries, \
+    save_capital_reimbursements, read_provisions_for_month, deactivate_mouvement, \
+    update_mouvements, import_keyword, read_matching_keywords, read_keywords, simple_split, split_mouvement, split_number, \
     get_balances, calculate_labels, find_salary_transaction, get_salary_candidates, get_jobs, get_numeros_reference, \
-    save_map_categorie, identify_gaps, read_soldes, JobMapper, split_value, get_salaries
+    save_map_categorie, identify_gaps, read_soldes, JobMapper, split_value, read_salaries
 
 # Connexion à la base de données PostgreSQL
 engine = database.get_pgfin_engine()
@@ -112,7 +112,7 @@ def common_job_combo(job_titles: Iterable) -> sg.Combo:
 
 def common_category_combo(default_value=None) -> sg.Combo:
     with Session(engine) as session:
-        categories = get_categories(session)
+        categories = read_categories(session)
         cat_list = [c.categorie for c in categories]
 
     return sg.Combo(cat_list, key="-CATEGORIE-", default_value=default_value, size=(25, 1), readonly=True,
@@ -121,7 +121,7 @@ def common_category_combo(default_value=None) -> sg.Combo:
 
 def common_compte_combo(default_value=None) -> sg.Combo:
     with makesession() as s:
-        comptes = get_comptes(s)
+        comptes = read_comptes(s)
     compte_list = [c.compte for c in comptes]
 
     return sg.Combo(compte_list, key="-COMPTE-", default_value=default_value, size=(25, 1), readonly=True,
@@ -162,7 +162,7 @@ def link_transaction(editable: Mouvement) -> Mouvement:
     Also, it is possible to set the reimbursement ratio"""
     # Data
     with makesession() as s:
-        df = get_events(s, editable.categorie)
+        df = read_events(s, editable.categorie)
 
     # parameters
     is_expense = editable.depense is not None and editable.depense > 0
@@ -373,13 +373,13 @@ def form_update_transaction(editable: Mouvement, numeros_reference: list) -> Mou
 def form_update_provision(offset_size: int, categorie: str, mois: datetime.date, economy_mode: bool = False):
     # Retrieve the provisions
     with makesession() as s:
-        df_groups = get_categorized_provisions(s, category_filter=categorie, month=mois, number_months=1,
-                                               economy_mode=economy_mode)
+        df_groups = read_categorized_provisions(s, category_filter=categorie, month=mois, number_months=1,
+                                                economy_mode=economy_mode)
         df_groups.sort_values('Group', inplace=True)
         df = read_mouvements_df(s, view=None, offset_size=offset_size, category_filter=categorie, month_filter=mois,
                                 economy_mode=economy_mode)
         # Retrieve the patterns (a dataframe with classes and patterns
-        patterns = get_groups(s)
+        patterns = read_groups(s)
 
         # show the result
     df = categorize_provisions(df, patterns)
@@ -488,9 +488,9 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
         # Managing updates
         if update_values:
             with makesession() as s:
-                patterns = get_groups(s)
-                df_groups = get_categorized_provisions(s, category_filter=categorie, month=mois, number_months=1,
-                                                       economy_mode=economy_mode)
+                patterns = read_groups(s)
+                df_groups = read_categorized_provisions(s, category_filter=categorie, month=mois, number_months=1,
+                                                        economy_mode=economy_mode)
                 df_groups.sort_values('Group', inplace=True)
 
                 df = read_mouvements_df(s, view=None, offset_size=offset_size, category_filter=categorie,
@@ -504,7 +504,7 @@ def form_update_provision(offset_size: int, categorie: str, mois: datetime.date,
 def form_update_keyword(description: str):
     """ displays existing keywords matching with a transaction"""
     # get matching keywords
-    mcs = get_matching_keywords(engine, description)
+    mcs = read_matching_keywords(engine, description)
     values = [[str(mc.keyword), str(mc.categorie)] for mc in mcs]
     headers = ['Keyword', 'Catégorie']
 
@@ -746,7 +746,7 @@ def form_manage_salaries() -> bool:
 
     # Variables d'état
     with makesession() as s:
-        df = get_salaries(s)
+        df = read_salaries(s)
 
     # Layout
     layout = [
@@ -828,9 +828,9 @@ def form_manage_yearly_provisions():
     group = None
     monthly_keys = [f'-MOIS-{str(i)}' for i in range(1, 13)]
     with makesession() as s:
-        classifiers = get_groups(s)
-        realise = get_yearly_realise(s, False, toggle_state, is_economie, categorie, annee - 1)
-        provisionne = get_yearly_realise(s, True, toggle_state, is_economie, categorie, annee)
+        classifiers = read_groups(s)
+        realise = read_yearly_realise(s, False, toggle_state, is_economie, categorie, annee - 1)
+        provisionne = read_yearly_realise(s, True, toggle_state, is_economie, categorie, annee)
 
     # Layout
     realise_pane = [
@@ -972,7 +972,7 @@ def form_manage_yearly_provisions():
 
         if update_groups:
             with makesession() as s:
-                groups = get_groups_of_category(s, categorie, annee - 1)
+                groups = read_groups_of_category(s, categorie, annee - 1)
             window['-GROUP-'].update(values=groups['Classe'].values.tolist())
             group = None
 
@@ -984,8 +984,8 @@ def form_manage_yearly_provisions():
 
             # update réalisé et provisionné
             with makesession() as s:
-                realise = get_yearly_realise(s, False, toggle_state, is_economie, categorie, annee - 1, group)
-                provisionne = get_yearly_realise(s, True, toggle_state, is_economie, categorie, annee, group)
+                realise = read_yearly_realise(s, False, toggle_state, is_economie, categorie, annee - 1, group)
+                provisionne = read_yearly_realise(s, True, toggle_state, is_economie, categorie, annee, group)
 
             window['-REALISE-'].update(realise.values.tolist())
             window['-TOTALREALISE-'].update(
@@ -1017,7 +1017,7 @@ def form_manage_monthly_provisions():
     current_month: datetime.date = datetime.date.today() - datetime.timedelta(days=datetime.date.today().day - 1)
     is_courant = True
     with makesession() as session:
-        df = get_provisions_for_month(session, current_month, is_courant=is_courant)
+        df = read_provisions_for_month(session, current_month, is_courant=is_courant)
 
     # Layout
     layout = [
@@ -1118,7 +1118,7 @@ def form_manage_monthly_provisions():
         window['-STATUS-BAR-'].update(status_message)
         if update_values:
             with makesession() as s:
-                df = get_provisions_for_month(s, current_month, is_courant)
+                df = read_provisions_for_month(s, current_month, is_courant)
             window["-DATE-"].update(current_month.strftime("%Y-%m-%d"))
             window['-PROVISIONS-'].update(df.values.tolist())
             window['-DEPENSE-'].update(f"Dépense : {round(df['Dépense'].sum(), 0)}")
@@ -1134,7 +1134,7 @@ def form_manage_remaining_provisions():
     current_year = datetime.datetime.now().year
     # Récupération des provisions non fermées
     session = Session(engine)
-    data = get_remaining_provisioned_expenses(session).fetchall()
+    data = read_remaining_provisioned_expenses(session).fetchall()
     displayed_data = [[r[0], r[1], f"{float(r[2]):.2f}"] for r in data]
 
     headers = ('Mois', 'Catégorie', 'Dépense Courante Restante')
@@ -1170,7 +1170,7 @@ def form_manage_remaining_provisions():
 
         if update_values:
             # if values have to be updated
-            data = get_remaining_provisioned_expenses(session).fetchall()
+            data = read_remaining_provisioned_expenses(session).fetchall()
             displayed_data = [[r[0], r[1], f"{float(r[2]):.2f}"] for r in data]
             window['-UCP-'].update(displayed_data)
 
@@ -1368,7 +1368,7 @@ def form_solde_bancaire(compte: str):
 
     # Appel du solde
     with makesession() as s:
-        solde = get_solde(s, compte, period_begin, period_end)
+        solde = read_solde(s, compte, period_begin, period_end)
 
     # Création du graphique
     gs = GraphSolde(compte)
@@ -1405,7 +1405,7 @@ def form_solde_bancaire(compte: str):
             period_begin = datetime.date.fromisoformat(values['-DEBUT-'])
             period_end = datetime.date.fromisoformat(values['-FIN-'])
             with makesession() as s:
-                solde = get_solde(s, compte, period_begin, period_end)
+                solde = read_solde(s, compte, period_begin, period_end)
             window['-SOLDES-'].update(values=solde.values.tolist())
             # Update the graph
             gs.plot_solde(solde, linestyle='-', marker='o', linewidth=2.0)
@@ -1487,7 +1487,7 @@ def form_manage_keywords():
     candidate: MapCategorie | None
     selected_map: MapCategorie | None
     show_actif = True
-    maps_df = get_keywords(engine, show_actif).fillna('')
+    maps_df = read_keywords(engine, show_actif).fillna('')
     st_new = 'new'
     st_selected = 'saved'
     st_idle = 'idle'
@@ -1624,7 +1624,7 @@ def form_manage_keywords():
 
         if update_values:
             window['-STATUS-'].update(value=status_message)
-            maps_df = get_keywords(engine, show_actif)
+            maps_df = read_keywords(engine, show_actif)
             window['-MAPS-'].update(values=maps_df.fillna('').values.tolist())
             window['-FLAG-ACTIF-'].update(text='Actif' if show_actif else 'Inactif',
                                           button_color='green' if show_actif else 'orange')
@@ -1672,7 +1672,7 @@ def form_main():
         jobmapper.set_jobs(jobs)
 
         # type de comptes
-        ctypes = get_type_comptes(s)
+        ctypes = read_type_comptes(s)
         # Numéros de référence
         nos_ref = get_numeros_reference(s, 200)
 
@@ -1849,7 +1849,7 @@ def form_main():
         elif event == "Invert":
             if index > 0:
                 with makesession() as session:
-                    existing = get_transaction(session, index)
+                    existing = read_transaction(session, index)
                     inverted = existing.get_inverted()
                     insert_mouvement(session, inverted)
 
@@ -1878,7 +1878,7 @@ def form_main():
                 form_solde_bancaire(compte)
         elif event == "Edit":
             with Session(engine) as session:
-                editable = get_transaction(session, index)
+                editable = read_transaction(session, index)
                 editable = form_update_transaction(editable, nos_ref)
                 if not editable is None:
                     session.commit()
@@ -1917,7 +1917,7 @@ def form_main():
             form_update_keyword(description)
         elif event == "Link":
             with Session(engine) as session:
-                editable = get_transaction(session, index)
+                editable = read_transaction(session, index)
                 editable = link_transaction(editable)
                 if not editable is None:
                     session.commit()
@@ -1929,7 +1929,7 @@ def form_main():
                 # Executing the split
                 #                split_mouvement(index, mode='custom', periods=split_periods)
                 with makesession() as session:
-                    splittable = get_transaction(session, index)
+                    splittable = read_transaction(session, index)
                     solde = splittable.get_solde()
                     splittable_month = splittable.mois
                     splitted_values, splitted_months = form_get_custom_split(split_periods, solde, splittable_month)

@@ -1,6 +1,6 @@
 import streamlit as st
 from datetime import date
-from functions import makesession, get_transaction, get_events
+from functions import makesession, read_transaction, read_events
 from datamodel import Mouvement
 
 
@@ -40,8 +40,8 @@ def manage_links():
     # --- 1. CHARGEMENT DES DONNÉES (Événements) ---
     index_mouvement = st.session_state.index_mouvement
     with makesession() as s:
-        editable = get_transaction(s, index_mouvement)
-        df_events = get_events(s, editable.categorie)
+        editable = read_transaction(s, index_mouvement)
+        df_events = read_events(s, editable.categorie)
 
     st.badge(f"Description : {editable.description}")
     st.badge(f"Label utilisateur : {editable.label_utilisateur}")

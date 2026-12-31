@@ -17,12 +17,13 @@ from dateutil import relativedelta
 from finance_streamlit.services.exceptions import RepositoryIntegrityError, RepositoryError, RepositoryOperationalError
 
 from datamodel import ImportJob
+from dataclasses import dataclass, field
 
 
 # ---------------
 # READ functions
 # ---------------
-def get_index_from_database(s: Session) -> int:
+def read_index_from_database(s: Session) -> int:
     value = s.scalar(select(func.max(Mouvement.no)).where(not_(Mouvement.no is None)))
     return int(value)
 
@@ -35,7 +36,7 @@ def read_map_categories_df(s: Session, active: bool = True) -> pd.DataFrame:
     return pd.read_sql(select(MapCategorie).where(MapCategorie.inactif == False), s.connection())
 
 
-def get_matching_keywords(e: Engine, description: str) -> list:
+def read_matching_keywords(e: Engine, description: str) -> list:
     """ filters all the keywords to find the ones corresponding to the description"""
     stmt = select(MapCategorie)
     with Session(e) as session:
@@ -48,13 +49,13 @@ def get_matching_keywords(e: Engine, description: str) -> list:
     return result
 
 
-def get_keywords(e: Engine, active_flag: bool) -> pd.DataFrame:
+def read_keywords(e: Engine, active_flag: bool) -> pd.DataFrame:
     """ Retrieves all the keywords"""
     return pd.read_sql(select(MapCategorie).where(MapCategorie.inactif != active_flag).order_by(MapCategorie.categorie),
                        e)
 
 
-def get_yearly_bilan(session: Session, annee: int, is_courant: bool) -> pd.DataFrame:
+def read_yearly_bilan(session: Session, annee: int, is_courant: bool) -> pd.DataFrame:
     """
         Génère un bilan financier annuel comparatif (A vs A-1) par catégorie.
 
@@ -204,7 +205,7 @@ def get_yearly_bilan(session: Session, annee: int, is_courant: bool) -> pd.DataF
     return result[cols_finales]
 
 
-def get_provisions_for_month(s: Session, month: date, is_courant: bool = True) -> pd.DataFrame:
+def read_provisions_for_month(s: Session, month: date, is_courant: bool = True) -> pd.DataFrame:
     """ Returns all the aggregated provisions for a specific month.
 
     The returned DataFrame dynamically adapts its data source (Courant vs Economisée)
@@ -301,7 +302,7 @@ def get_provisions_for_month(s: Session, month: date, is_courant: bool = True) -
     return result
 
 
-def get_comptes(s: Session):
+def read_comptes(s: Session):
     """ Returns a list of accounts (class Compte)
 
     :returns:a list of objects of type Compte"""
@@ -310,7 +311,7 @@ def get_comptes(s: Session):
     return result
 
 
-def get_type_comptes(s: Session) -> list:
+def read_type_comptes(s: Session) -> list:
     """ returns the various compte types"""
     result = s.scalars(select(Compte.compte_type.distinct())).all()
     return result
@@ -327,7 +328,9 @@ def read_mouvements_df(s: Session, view: Iterable, offset_size, offset=0, search
                        job_id: int = 0,
                        tag_filter: str = None, faits_marquants: bool = False, skip_columns=None,
                        specific_date: date = None,
-                       deactivated: bool = False) -> pd.DataFrame:
+                       deactivated: bool = False,
+                       specific_month: date = None,
+                       specific_amount: float = None) -> pd.DataFrame:
     """ Utilisation de l'ORM """
     if skip_columns is None:
         skip_columns = []
@@ -339,8 +342,9 @@ def read_mouvements_df(s: Session, view: Iterable, offset_size, offset=0, search
         Mouvement.date_out_of_bound == deactivated)
 
     if search_filter:
-        stmt = stmt.where(or_(Mouvement.description.ilike(f"%%{search_filter}%%"),
-                              Mouvement.label_utilisateur.ilike(f"%%{search_filter}%%")))
+        pattern = f"%{search_filter}%"
+        stmt = stmt.where(or_(Mouvement.description.ilike(pattern),
+                              Mouvement.label_utilisateur.ilike(pattern)))
     if not category_filter is None:
         stmt = stmt.where(Mouvement.categorie == category_filter)
     if not compte_filter is None:
@@ -368,8 +372,14 @@ def read_mouvements_df(s: Session, view: Iterable, offset_size, offset=0, search
         stmt = stmt.where(Mouvement.fait_marquant != None)
     if specific_date:
         stmt = stmt.where(Mouvement.date == specific_date)
-    if sort_column:
-        stmt = stmt.order_by(Mouvement.__table__.c[sort_column].desc())
+    if specific_month:
+        stmt = stmt.where(Mouvement.mois == specific_month.replace(day=1))
+    if specific_amount:
+        stmt = stmt.where(or_(Mouvement.depense == specific_amount, Mouvement.recette == specific_amount))
+
+    if sort_column and sort_column in Mouvement.__table__.c:
+        col = Mouvement.__table__.c[sort_column]
+        stmt = stmt.order_by(col.desc() if sort_order.lower() == 'desc' else col.asc())
 
     # Limiting and offsetting
     stmt = stmt.limit(offset_size).offset(offset)
@@ -436,7 +446,7 @@ def read_recettes(s: Session, view: Iterable, offset_size, offset=0, search_filt
     return df
 
 
-def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd.DataFrame:
+def read_refundable_expenses(session: Session, included_all_refunded: bool, included_cancelled: bool) -> pd.DataFrame:
     """
         Récupère sous forme de DataFrame Pandas la liste des dépenses éligibles à un remboursement
         issues de la vue 'dbview_schema.view_comptes'.
@@ -446,6 +456,7 @@ def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd
                                       (recette_by_remboursement) est supérieur ou égal au montant attendu
                                       (du_by_remboursement). Si True, inclut toutes les dépenses éligibles,
                                       même totalement remboursées.
+        :param included_cancelled: Si False, exclut les dépenses explicitement flaggées comme abandonnées (remboursement a échoué)
 
         :returns: Un DataFrame Pandas contenant l'ensemble des attributs du modèle VDepense pour les lignes filtrées :
             - index (int) : Identifiant unique de l'opération dans la vue.
@@ -465,6 +476,9 @@ def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd
         stmt = stmt.where(or_(VDepense.recette_by_remboursement.is_(None),
                               VDepense.recette_by_remboursement < VDepense.du_by_remboursement - 0.1))
 
+    if not included_cancelled:
+        stmt = stmt.where(or_(not_(VDepense.remboursement_abandonne), VDepense.remboursement_abandonne.is_(None)))
+
     stmt = stmt.order_by(VDepense.date_operation.desc())
 
     # Exécution de la requête via pandas.read_sql
@@ -473,7 +487,7 @@ def get_refundable_expenses(session: Session, included_all_refunded: bool) -> pd
     return df
 
 
-def get_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
+def read_attached_expenses(s: Session, parent_label: str, parent_date_remboursement: date) -> pd.DataFrame:
     """
     Récupère l'ensemble des recettes attachées à un tuple (label, date de remboursement)
 
@@ -499,7 +513,7 @@ def get_attached_expenses(s: Session, parent_label: str, parent_date_rembourseme
     return df
 
 
-def get_groups(s: Session) -> pd.DataFrame:
+def read_groups(s: Session) -> pd.DataFrame:
     """ Returns a dataframe with two columns : patterns, and classes"""
     # Selection of the patterns
     metadata_obj = MetaData()
@@ -512,8 +526,8 @@ def get_groups(s: Session) -> pd.DataFrame:
     return df_classes
 
 
-def get_categorized_provisions(s: Session, category_filter: str, month: date, number_months: int,
-                               economy_mode: bool) -> pd.DataFrame:
+def read_categorized_provisions(s: Session, category_filter: str, month: date, number_months: int,
+                                economy_mode: bool) -> pd.DataFrame:
     """ This function calculates, for a given category, the total expenses and recipes, comparing between actual and forecast
 
     :returns: A dataframe with following columns :
@@ -535,7 +549,7 @@ def get_categorized_provisions(s: Session, category_filter: str, month: date, nu
                                                                        Mouvement.mois < end_month,
                                                                        Mouvement.economie == str_economy)
 
-    df_classes = get_groups(s)
+    df_classes = read_groups(s)
 
     # reading the dataframe
     df = pd.read_sql(stmt, s.connection(), parse_dates='Mois')
@@ -555,14 +569,39 @@ def get_categorized_provisions(s: Session, category_filter: str, month: date, nu
     return df
 
 
-def get_categories(s: Session):
+def read_groups_by_categories(s: Session, category_filter: str, economy_mode: bool) -> pd.DataFrame:
+    """ This function calculates, for a given category, which groups are used
+
+    :returns: A dataframe with following columns :
+    - Group"""
+    str_economy = 'true' if economy_mode else 'false'
+    stmt = select(Mouvement.description.distinct()).where(Mouvement.date_out_of_bound == False,
+                                                          Mouvement.categorie == category_filter,
+                                                          Mouvement.economie == str_economy)
+
+    df_classes = read_groups(s)
+
+    # reading the dataframe
+    df = pd.read_sql(stmt, s.connection())
+
+    # Classifying
+    df['Group'] = df['Description'].apply(classify, classification_matrix=df_classes.values)
+
+    # Grouping
+    df = df[['Group']].drop_duplicates()
+
+    # returning the result
+    return df
+
+
+def read_categories(s: Session):
     """ Returns a list of categories (class Catégorie)
 
     :returns:a list of object of type Catégorie"""
     return s.scalars(select(Categorie).order_by(Categorie.categorie)).all()
 
 
-def get_events(s: Session, category: str = None):
+def read_events(s: Session, category: str = None):
     """ returns a tuple of headers, data, for use in a dataframe"""
     stmt = select(Mouvement.date_remboursement, Mouvement.label_utilisateur,
                   func.sum(Mouvement.depense).label("Dépense"),
@@ -575,13 +614,13 @@ def get_events(s: Session, category: str = None):
     return pd.read_sql(stmt, s.connection())
 
 
-def get_transaction(session: Session, index: int) -> Mouvement:
+def read_transaction(session: Session, index: int) -> Mouvement:
     return session.scalar(select(Mouvement).where(Mouvement.index == int(index)))
 
 
-def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, is_economie: bool, category: str,
-                       annee: int,
-                       group: str = None) -> pd.DataFrame:
+def read_yearly_realise(session: Session, is_provision: bool, is_depense: bool, is_economie: bool, category: str,
+                        annee: int,
+                        group: str = None) -> pd.DataFrame:
     # récupérer les mouvements
     stmt = select(Mouvement.mois, Mouvement.description, Mouvement.depense, Mouvement.recette,
                   Mouvement.provision_payer.label('Dépense Provisionnée'),
@@ -593,7 +632,7 @@ def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, i
 
     df = pd.read_sql(stmt, session.connection())
     # récupérer les classes
-    classes = get_groups(session)
+    classes = read_groups(session)
 
     # classifier
     df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
@@ -612,15 +651,15 @@ def get_yearly_realise(session: Session, is_provision: bool, is_depense: bool, i
     return df
 
 
-def get_groups_of_category(session: Session, category: str, annee: int,
-                           group: str = None) -> pd.DataFrame:
+def read_groups_of_category(session: Session, category: str, annee: int,
+                            group: str = None) -> pd.DataFrame:
     # récupérer les mouvements
     stmt = select(Mouvement.description.distinct()).where(
         Mouvement.date_out_of_bound == False).where(Mouvement.categorie == category).where(
         Mouvement.mois.between(date(annee, 1, 1), date(annee, 12, 1)))
     df = pd.read_sql(stmt, session.connection())
     # récupérer les classes
-    classes = get_groups(session)
+    classes = read_groups(session)
 
     # classifier
     df['Classe'] = df['Description'].apply(classify, classification_matrix=classes.values)
@@ -630,7 +669,7 @@ def get_groups_of_category(session: Session, category: str, annee: int,
     return df
 
 
-def get_solde(s: Session, compte: str, period_begin: date, period_end: date) -> pd.DataFrame:
+def read_solde(s: Session, compte: str, period_begin: date, period_end: date) -> pd.DataFrame:
     """ calculates the running saldo"""
     stmt = select(Mouvement.date, Mouvement.depense, Mouvement.recette).where(Mouvement.compte == compte).where(
         Mouvement.date_out_of_bound == False)
@@ -654,7 +693,7 @@ def get_solde(s: Session, compte: str, period_begin: date, period_end: date) -> 
     return df[['Jour', 'Solde', 'Cumul']].sort_index(ascending=True)
 
 
-def get_grouped_transactions(s: Session, compte_type: str, period_begin: date, period_end: date) -> pd.DataFrame:
+def read_grouped_transactions(s: Session, compte_type: str, period_begin: date, period_end: date) -> pd.DataFrame:
     """ calculates the running saldo for all accounts"""
     # --- STEP 1 : calculates the starting saldos
     stmt = select(Mouvement.compte, Mouvement.depense, Mouvement.recette).join(
@@ -734,7 +773,7 @@ def read_soldes(s: Session, compte_type: str) -> pd.DataFrame:
     return values
 
 
-def get_salaries(s: Session, mois: date = None) -> list:
+def read_salaries(s: Session, mois: date = None) -> list:
     """ calls the salaries and provides a list of values"""
     metadata_obj = MetaData()
     salaires = Table('view_salaires_nets',
@@ -755,12 +794,12 @@ def get_salaries(s: Session, mois: date = None) -> list:
         return pd.read_sql(select(salaires).where(salaires.c['mois'] == mois), s.connection(), parse_dates='mois')
 
 
-def get_max_number(s: Session) -> int:
+def read_max_number(s: Session) -> int:
     result = s.scalar(select(Mouvement.no).order_by(Mouvement.no.desc()))
     return int(result)
 
 
-def get_remaining_provisioned_expenses(s: Session):
+def read_remaining_provisioned_expenses(s: Session):
     """ function to get an ordered list of remaining provisioned expenses
     :returns: set of tuples (Mois, Catégorie, Dépenses Courante Provisionnée Non Epuisée)"""
     metadata_obj = MetaData()
@@ -971,10 +1010,168 @@ def update_categories(s: Session, dict_pk_updates: dict, commit: bool = True) ->
         raise RepositoryError("Erreur générale au moment de la sauvegarde dans Catégorie") from e
 
 
+def insert_map(s: Session, new_rows, commit: bool = True):
+    for row in new_rows:
+        nouvel_obj = MapCategorie(
+            keyword=row.get(MapCategorie.keyword.name),
+            categorie=row.get(MapCategorie.categorie.name),
+            declarant=row.get(MapCategorie.declarant.name),
+            organisme=row.get(MapCategorie.organisme.name),
+            monthshift=row.get(MapCategorie.monthshift.name),
+            inactif=row.get(MapCategorie.inactif.name),
+            employeur=row.get(MapCategorie.employeur.name))
+        s.add(nouvel_obj)
+
+    # Le nouvel objet ne peut être ajouté que si il n'est pas en conflit avec des objets existants
+    conflicting_maps = find_active_maps(s, nouvel_obj.keyword)
+    number_of_conflits = len(conflicting_maps)
+    if number_of_conflits == 0:
+        s.add(nouvel_obj)
+
+    # end, we commit
+    try:
+        if commit:
+            s.commit()
+            return len(new_rows)
+        else:
+            return int(0)
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité au moment d'insérer de nouvelles maps") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe Map") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans Map") from e
+
+
+@dataclass
+class UpdateMapResult:
+    keyword_id: object
+    success: bool
+    conflicting_keywords: list[str] = field(default_factory=list)
+    updated_repr: str | None = None
+    reason: str | None = None
+
+
+def update_maps(s: Session, dict_pk_updates: dict, commit: bool = True) -> list[UpdateMapResult]:
+    """Met à jour un lot d'enregistrements ``MapCategorie`` en respectant une liste blanche.
+
+        Pour chaque clé primaire fournie, la fonction vérifie l'existence de l'objet,
+        applique uniquement les attributs autorisés et contrôle la réactivation d'une
+        entrée inactive afin d'éviter tout conflit avec des correspondances actives.
+        En cas d'erreur SQLAlchemy, la transaction courante est annulée (``rollback``)
+        avant de lever l'exception métier correspondante.
+
+        Args:
+            s: Session SQLAlchemy active utilisée pour les lectures, écritures et
+                la gestion transactionnelle.
+            dict_pk_updates: Correspondance ``{pk: updates}`` associant chaque clé
+                primaire de ``MapCategorie`` au dictionnaire des champs à modifier
+                (clés alignées sur ``MapCategorie.<champ>.name``).
+            commit: Si ``True``, valide la transaction par ``commit()`` ; sinon,
+                effectue un ``flush()`` pour laisser le contrôle à l'appelant.
+
+        Returns:
+            Liste ordonnée d'objets ``UpdateMapResult`` décrivant, pour chaque clé
+            traitée, le succès de l'opération, les mots-clés en conflit éventuels,
+            la représentation textuelle mise à jour et un code motif le cas échéant.
+
+        Raises:
+            RepositoryIntegrityError: En cas de violation de contrainte d'intégrité
+                (unicité, clé étrangère, non-nullité).
+            RepositoryOperationalError: En cas d'incident opérationnel de base ou
+                de connexion.
+            RepositoryError: Pour toute autre erreur ``SQLAlchemyError`` survenue
+                durant le traitement.
+        """
+
+    # Whitelist des attributs autorisés pour éviter tout SettingAttribute non désiré
+    allowed_fields = {
+        MapCategorie.categorie.name: MapCategorie.categorie.key,
+        MapCategorie.declarant.name: MapCategorie.declarant.key,
+        MapCategorie.organisme.name: MapCategorie.organisme.key,
+        MapCategorie.monthshift.name: MapCategorie.monthshift.key,
+        MapCategorie.employeur.name: MapCategorie.employeur.key,
+        MapCategorie.inactif.name: MapCategorie.inactif.key
+    }
+
+    results: list[UpdateMapResult] = []
+
+    try:
+        for pk, updates in dict_pk_updates.items():
+            # récupérer l'objet impacté
+            cmp = s.get(MapCategorie, pk)
+            if cmp is None:
+                results.append(UpdateMapResult(keyword_id=pk, success=False, reason="not_found"))
+                continue
+            if not updates:
+                results.append(UpdateMapResult(keyword_id=pk, success=True, updated_repr=str(cmp)))
+                continue
+
+            conflicts: list[str] = []
+            updateable = True
+
+            if MapCategorie.inactif.name in updates:
+                target_inactive = bool(updates[MapCategorie.inactif.name])
+                if cmp.inactif and not target_inactive:
+                    conflicting_maps = find_active_maps(s, pk)
+                    conflicts = [m.keyword for m in conflicting_maps]
+                    updateable = len(conflicts) == 0
+
+            if not updateable:
+                results.append(
+                    UpdateMapResult(
+                        keyword_id=pk,
+                        success=False,
+                        conflicting_keywords=conflicts,
+                        reason="conflict_active_maps",
+                    )
+                )
+                continue
+
+            has_changed = False
+            for field_name, field_key in allowed_fields.items():
+                if field_name in updates:
+                    new_val = updates[field_name]
+                    if getattr(cmp, field_key) != new_val:
+                        setattr(cmp, field_key, new_val)
+                        has_changed = True
+
+            if has_changed:
+                s.add(cmp)
+
+            results.append(
+                UpdateMapResult(
+                    keyword_id=pk,
+                    success=True,
+                    updated_repr=str(cmp),
+                )
+            )
+
+        # Fin des modifications
+        if commit:
+            s.commit()
+        else:
+            s.flush()
+
+        return results
+    except IntegrityError as e:
+        s.rollback()
+        raise RepositoryIntegrityError("Violation d'intégrité pour la classe MapCategorie") from e
+    except OperationalError as e:
+        s.rollback()
+        raise RepositoryOperationalError("Erreur opérationnelle pour la classe MapCategorie") from e
+    except Exception as e:
+        s.rollback()
+        raise RepositoryError("Erreur générale au moment de la sauvegarde dans MapCategorie") from e
+
+
 def insert_mouvement(session: Session, template: Mouvement, commit: bool = True):
     """ Generates a transaction"""
     # retrieve the last valid number
-    max_number = get_max_number(session)
+    max_number = read_max_number(session)
     # create a job
     job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
     # assign the movement
@@ -1000,6 +1197,30 @@ def insert_mouvement(session: Session, template: Mouvement, commit: bool = True)
         except Exception as e:
             session.rollback()
             raise RepositoryError(f"Erreur générale en tentant d'insérer le template {template}") from e
+
+
+def update_detach_transaction(session: Session, index: int) -> str:
+    transact = session.get(Mouvement, ident=index)
+    if transact is None:
+        raise OperationalError(f"Couldn't find transaction with index {index}")
+
+    transact.date_remboursement = None
+    transact.label_utilisateur = transact.description
+    result = str(transact)
+    session.commit()
+    return result
+
+
+def update_cancel_refund(session: Session, index: int) -> str:
+    transact = session.get(Mouvement, ident=index)
+    if transact is None:
+        raise OperationalError(f"Couldn't find transaction with index {index}")
+
+    transact.remboursement_abandonne = True
+    transact.date_abandon_remboursement = dt.date.today()
+    result = str(transact)
+    session.commit()
+    return result
 
 
 def update_mouvements(session: Session, indexes: list[int], key_values: dict, commit: bool = True):
@@ -1093,10 +1314,11 @@ def create_salaries(s: Session, parent_id: int, mois: dt.date, simulate: bool):
     date_insertion = dt.date.today()
 
     # Création du numéro de transaction
-    maxnumber = get_max_number(s) + 1
+    maxnumber = read_max_number(s) + 1
     print(f'max number retrieved : {maxnumber}')
     # retrieve salarial data
-    salaire_dataframe = get_salaries(s, mois)
+    print(f'trying to retrieve salaries for  {mois}')
+    salaire_dataframe = read_salaries(s, mois)
     print(f'infos salaires retrieved : {salaire_dataframe}')
     # convert it to a dict
     salaire_infos = {k: s[0] for k, s in salaire_dataframe.items()}
@@ -1202,7 +1424,7 @@ def save_capital_reimbursements(e: Engine, reimbursement_scheme: pd.Series, targ
             p.date_out_of_bound = True
         # Create the new ones
         # retrieve the last valid number
-        max_number = get_max_number(session)
+        max_number = read_max_number(session)
         # create a job
         job = Job(job_key=Job.type_import, job_timestamp=datetime.now())
         # Generate the initial reimbursement
@@ -1266,7 +1488,7 @@ def simple_split(session: Session, index: int, values: list, months: list):
     mvt = session.get(Mouvement, ident=index)
     if not mvt is None:
         # Vérification que le split est correcte
-        split_total = sum(values)
+        split_total = round(sum(values), 2)
         if split_total != mvt.get_solde():
             raise ValueError(
                 f"The total of the splitted_values : {split_total} does not match with the transaction saldo : {mvt.get_solde()}")
@@ -1528,11 +1750,16 @@ def read_jobs(s: Session, start_date: date, end_date: date) -> pd.DataFrame:
     return jobs_results
 
 
-def get_numeros_reference(s: Session, limit: int = 20):
+def get_numeros_reference(s: Session, limit: int = 0):
     """ Get the latest tags"""
     stmt = select(Mouvement.no_de_reference, func.max(Mouvement.date)).where(
         Mouvement.no_de_reference != None).group_by(
-        Mouvement.no_de_reference).order_by(func.max(Mouvement.date).desc()).limit(limit)
+        Mouvement.no_de_reference).order_by(func.max(Mouvement.date).desc())
+
+    # Mécanisme optionnel de limitation
+    if limit > 0:
+        stmt = stmt.limit(limit)
+
     return s.scalars(stmt).all()
 
 

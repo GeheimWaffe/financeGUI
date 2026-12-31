@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 from sqlalchemy.orm import Session
 import pandas as pd
 from datamodel import ImportJob, Job, Mouvement
-from functions import get_index_from_database, get_last_updates_by_account, read_map_categories_df, read_mouvements, \
+from functions import read_index_from_database, get_last_updates_by_account, read_map_categories_df, read_mouvements, \
     create_new_job_import, is_equal_amount_compte
 from imports.extractors import ExtractorCreditAgricole, ExtractorBoursorama, ExtractorLiquide
 from imports.coremodel import Extractor, check_duplicates, add_extra_columns, filter_by_date, \
@@ -123,7 +123,7 @@ def run_import(
     ex = generate_extractor(import_job)
     log(f"ℹ️ Extractor initialized: {ex.name}")
 
-    start_index = get_index_from_database(s)
+    start_index = read_index_from_database(s)
     log(f"ℹ️ Last index retrieved: {start_index}")
 
     # 2. Extraction et validation initiale des données

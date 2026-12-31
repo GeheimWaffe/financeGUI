@@ -3,7 +3,8 @@ import streamlit as st
 from datetime import date
 from datamodel import Mouvement
 from database import makesession
-from functions import insert_mouvement, get_groups, get_categorized_provisions, makesession, spread_over_year
+from functions import insert_mouvement, read_groups, read_categorized_provisions, makesession, spread_over_year, \
+    read_groups_by_categories
 from common import log_success, log_failure
 
 import pandas as pd
@@ -48,7 +49,7 @@ def get_provisions_for_year(category: str, group: str, year: int, is_depense: bo
     :returns: Dataframe avec pour colonnes : """
 
     with makesession() as s:
-        df = get_categorized_provisions(s, category, date(year, 1, 1), 12, not is_courant)
+        df = read_categorized_provisions(s, category, date(year, 1, 1), 12, not is_courant)
 
     # common columns
     df = df.loc[df['Group'] == group]
@@ -201,12 +202,10 @@ def create_provision(is_courant: bool):
     st.badge(f"Current Month : {st.session_state.current_month}")
     # --- REFERENTIELS ---
     with makesession() as s:
-        available_groups = get_categorized_provisions(s, category_filter=category,
-                                                      month=st.session_state.current_month,
-                                                      number_months=1,
-                                                      economy_mode=not is_courant)
+        available_groups = read_groups_by_categories(s, category_filter=category,
+                                                       economy_mode=not is_courant)
         # Sert uniquement à récupérer les combinaisons de libellé groupe (pattern) & classes associées
-        groups = get_groups(s)
+        groups = read_groups(s)
 
     # --- VALEURS PAR DEFAUT ---*
     # --- FORMULAIRE ---

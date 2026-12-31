@@ -41,3 +41,10 @@ Ces filtres s'appliquent à une table affichant les Mouvement de type recette (R
 - Organisme
 - Description de la transaction
 - Recette
+
+# User Story - Suite
+Lorsque j'arrive sur l'interface, j'aimerais bien pouvoir voir un ensemble de tuiles interactives, 
+avec une tuile par catégorie. Chaque tuile afficherait la somme des remboursements attendus pour les dépenses relevant de la catégorie en question
+Lorsque je clique sur la tuile, cela filtrerait le dataframe sur les dépenses de la catégorie correspondante. 
+
+

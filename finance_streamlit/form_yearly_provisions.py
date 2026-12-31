@@ -2,7 +2,7 @@ import streamlit as st
 from datetime import date
 from database import makesession
 import finance_streamlit.common as c
-from functions import get_yearly_bilan
+from functions import read_yearly_bilan
 
 # CLES DES WIDGETS HERITANT DE FILTRES UTILISATEURS COMMUNS A TOUTES LES PAGES
 st_is_courant = 'yp_widget_courant'
@@ -56,7 +56,7 @@ def show_yearly_provisions():
     # 2. Récupération des données via la session SQL Alchemy
     with makesession() as session:
         # On appelle ta fonction get_yearly_bilan (renommée ou adaptée selon ton besoin)
-        df_bilan = get_yearly_bilan(session=session, annee=selected_year, is_courant=not mode_display)
+        df_bilan = read_yearly_bilan(session=session, annee=selected_year, is_courant=not mode_display)
 
     if df_bilan.empty:
         st.warning(f"⚠️ Aucune donnée disponible pour l'année {selected_year} en mode {mode_display}.")

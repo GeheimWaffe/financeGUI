@@ -99,6 +99,16 @@ class Mouvement(Base):
     employeur: Mapped[str] = mapped_column('employeur', String, nullable=True,
                                            comment="Désigne l'employeur et permet de déterminer les salaires")
 
+    # --- Nouveaux attributs d'abandon de créance ---
+    remboursement_abandonne: Mapped[bool] = mapped_column(
+        'Remboursement abandonné', Boolean, nullable=False, default=False,
+        comment="Indique si le remboursement a été acté comme perdu/abandonné"
+    )
+    date_abandon_remboursement: Mapped[datetime] = mapped_column(
+        'Date abandon remboursement', Date, nullable=True,
+        comment="Date à laquelle l'abandon du remboursement a été décidé"
+    )
+
     compte_object: Mapped[Compte] = relationship(back_populates="mouvements")
     categorie_object: Mapped[Categorie] = relationship(back_populates="mouvements")
     job: Mapped[Job] = relationship(back_populates="mouvements")
@@ -215,6 +225,17 @@ class VDepense(Base):
     date_operation: Mapped[Optional[date]] = mapped_column("Date", Date, nullable=True)
     mois: Mapped[Optional[date]] = mapped_column("Mois", Date, nullable=True)
     organisme: Mapped[Optional[str]] = mapped_column("Organisme", String, nullable=True)
+    # --- Nouveaux attributs d'abandon de créance ---
+    remboursement_abandonne: Mapped[bool] = mapped_column(
+        'Remboursement abandonné', Boolean, nullable=False, default=False,
+        comment="Indique si le remboursement a été acté comme perdu/abandonné"
+    )
+    date_abandon_remboursement: Mapped[datetime] = mapped_column(
+        'Date abandon remboursement', Date, nullable=True,
+        comment="Date à laquelle l'abandon du remboursement a été décidé"
+    )
+
+
 
 
 class MapCategorie(Base):

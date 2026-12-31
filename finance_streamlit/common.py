@@ -183,6 +183,10 @@ def render_error_log() -> None:
             delta_color="inverse" if critical_count else "normal"
         )
 
+    if st.button("Supprimez les erreurs"):
+        st.session_state.error_log = []
+        st.rerun()
+
     st.divider()
 
     # --- SÉLECTION INTERACTIVE ---

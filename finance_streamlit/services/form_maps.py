@@ -3,7 +3,7 @@ import pandas as pd
 from sqlalchemy import select
 from datamodel import MapCategorie
 from finance_streamlit.common import log_success, log_failure
-from functions import find_active_maps, read_mouvements_df, get_categories
+from functions import find_active_maps, read_mouvements_df, read_categories, insert_map, update_maps
 
 
 def manage_maps(session):
@@ -40,7 +40,7 @@ def manage_maps(session):
             session.connection())
 
     # Catégories
-    categories = get_categories(session)
+    categories = read_categories(session)
     cat_list = [c.categorie for c in categories]
 
     # 2. L'éditeur de données
@@ -90,71 +90,39 @@ def manage_maps(session):
             added = state.get("added_rows", [])
             if len(added) > 0:
                 log_success(f"🔍 {len(state.get('added_rows', []))} nouvelles lignes créées. Analyse... ")
+                objectstring, number_of_conflicts = insert_map(session, added)
 
-            for row in added:
-                nouvel_obj = MapCategorie(
-                    keyword=row.get(MapCategorie.keyword.name),
-                    categorie=row.get(MapCategorie.categorie.name),
-                    declarant=row.get(MapCategorie.declarant.name),
-                    organisme=row.get(MapCategorie.organisme.name),
-                    monthshift=row.get(MapCategorie.monthshift.name),
-                    inactif=row.get(MapCategorie.inactif.name),
-                    employeur=row.get(MapCategorie.employeur.name)
-                )
-                # Le nouvel objet ne peut être ajouté que si il n'est pas en conflit avec des objets existants
-                conflicting_maps = find_active_maps(session, nouvel_obj.keyword)
-                if len(conflicting_maps) == 0:
-                    session.add(nouvel_obj)
-                    log_success(f"Map Categorie créée : {nouvel_obj}")
+                if number_of_conflicts == 0:
+                    log_success(f"Map Categorie créée : {objectstring}")
                 else:
-                    log_failure(f"the map {nouvel_obj} is in conflict with {len(conflicting_maps)} other maps")
+                    log_failure(f"the map {objectstring} is in conflict with {number_of_conflicts} other maps")
 
             # --- MODIFICATIONS (Seuls le groupe et l'ordre seront mis à jour) ---
             updated = state.get("edited_rows", {})
             if len(updated) > 0:
                 log_success(f"🔍{len(state.get('edited_rows', []))} lignes mises à jour. Analyse...")
 
-            for index_pos, updates in state.get("edited_rows", {}).items():
-                nom_pk = df_current.iloc[index_pos][MapCategorie.keyword.name]
-                obj: MapCategorie = session.get(MapCategorie, nom_pk)
+                # ------ MODIFICATIONS
+                updated_dict = {}
+                for index_pos, updates in state.get("edited_rows", {}).items():
+                    nom_pk = df_current.iloc[index_pos][MapCategorie.keyword.name]
+                    updated_dict[nom_pk] = updates
 
-                if obj:
-                    updateable = False
-                    # Analyse des différents cas de figure
-                    if MapCategorie.inactif.name in updates:
-                        # Le statut d'activité a été modifié.
-                        inactif = bool(updates[MapCategorie.inactif.name])
-                        if inactif:
-                            # 1. L'objet est passé au statut inactif. Alors aucune vérification n'est à faire, on peut sauvegarder tel quel
-                            updateable = True
-                        else:
-                            # 2. Tentative de réactiver l'objet : cela ne marche que si il n'est pas en conflit avec d'autres maps actives
-                            conflicting_maps = find_active_maps(session, nom_pk)
-                            updateable = len(conflicting_maps) == 0
+                results = update_maps(session, updated_dict)
+
+                for res in results:
+                    if res.success:
+                        cible = res.keyword_id
+                        log_success(f"Map '{cible}' updated")
+                    elif res.reason == "conflict_active_maps":
+                        conflits = ", ".join(res.conflicting_keywords)
+                        log_failure(
+                            f"The map {res.keyword_id} is conflicting with others. maps found : {conflits}"
+                        )
                     else:
-                        # Le statut d'activité n'a pas été modifié. Le keyword ne peut pas avoir été modifié non plus
-                        updateable = True
+                        detail = f" ({res.reason})" if res.reason else ""
+                        log_failure(f"Update failed for map {res.keyword_id}{detail}.")
 
-                    # La vérification d'actualisation a été faite
-                    if updateable:
-                        if MapCategorie.categorie.name in updates:
-                            obj.categorie = updates[MapCategorie.categorie.name]
-                        if MapCategorie.declarant.name in updates:
-                            obj.declarant = updates[MapCategorie.declarant.name]
-                        if MapCategorie.organisme.name in updates:
-                            obj.organisme = updates[MapCategorie.organisme.name]
-                        if MapCategorie.monthshift.name in updates:
-                            obj.monthshift = updates[MapCategorie.monthshift.name]
-                        if MapCategorie.employeur.name in updates:
-                            obj.employeur = updates[MapCategorie.employeur.name]
-                        if MapCategorie.inactif.name in updates:
-                            obj.inactif = updates[MapCategorie.inactif.name]
-                        log_success(f"Map '{obj}' updated")
-                    else:
-                        log_failure(f"The map {nom_pk} is conflicting with others. maps found : {', '.join([k.keyword for k in conflicting_maps])}")
-
-            if not st.session_state.test_mode:
-                session.commit()
             st.rerun()
 
         except Exception as e:

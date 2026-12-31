@@ -3,7 +3,7 @@ from datetime import date
 from datamodel import Mouvement
 from database import makesession
 from finance_streamlit.common import log_success, log_failure, log_detailed_error
-from functions import get_transaction, get_comptes, get_categories, insert_mouvement, split_value, simple_split, \
+from functions import read_transaction, read_comptes, read_categories, insert_mouvement, split_value, simple_split, \
     split_mouvement, update_mouvements
 
 declarants = ['Vincent', 'Aurélie']
@@ -101,14 +101,14 @@ def edit_transaction(is_new: bool):
     else:
         index_mouvement = st.session_state.index_mouvement
         with makesession() as s:
-            editable = get_transaction(s, index_mouvement)
+            editable = read_transaction(s, index_mouvement)
         st.title(f"✍️ Éditeur de transaction : {editable.description}")
 
     # --- REFERENTIELS ---
     with makesession() as s:
-        comptes = get_comptes(s)
+        comptes = read_comptes(s)
         compte_list = [None] + [c.compte for c in comptes]
-        categories = get_categories(s)
+        categories = read_categories(s)
         categorie_list = [None] + [c.categorie for c in categories]
 
     # --- VALEURS PAR DEFAUT ---
@@ -126,6 +126,10 @@ def edit_transaction(is_new: bool):
 
     # --- FORMULAIRE ---
     # Note : On n'utilise pas st.form ici pour pouvoir gérer les boutons
+    # --- ACTIONS ---
+    btn_val, btn_ann, _ = st.columns([1, 1, 2])
+
+
     # individuellement avec des callbacks on_click plus facilement.
     description = st.text_input("Description :", value=editable.description, disabled=not is_new)
     label = st.text_input("Label utilisateur :", value=editable.label_utilisateur)
@@ -171,8 +175,6 @@ def edit_transaction(is_new: bool):
 
     st.divider()
 
-    # --- ACTIONS ---
-    btn_val, btn_ann, _ = st.columns([1, 1, 2])
 
     # Collect the values
     mvt_key_values = {}

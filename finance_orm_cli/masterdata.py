@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 import pandas as pd
 
-from functions import read_mouvements_df, get_remaining_provisioned_expenses, close_provision, create_salaries, \
+from functions import read_mouvements_df, read_remaining_provisioned_expenses, close_provision, create_salaries, \
     split_mouvement, generate_provision
 
 # create the engine
@@ -199,7 +199,7 @@ def shutdown_category():
      and create a corresponding provision, negative or positive."""
     with Session(e) as session:
         # first step is to calculate the remaining expense
-        results = get_remaining_provisioned_expenses(session)
+        results = read_remaining_provisioned_expenses(session)
         # ask the user
         rdct = {}
         for i, r in enumerate(results):

@@ -2,11 +2,15 @@ import streamlit as st
 from sqlalchemy.orm import Session
 import pandas as pd
 from datamodel import VDepense, Mouvement
-from finance_streamlit.common import PAGE_REFUND, PAGE_EDIT_TRANSACTION, log_success
-from functions import get_refundable_expenses, get_attached_expenses, read_recettes, update_mouvements, get_transaction
+from finance_streamlit.common import PAGE_REFUND, PAGE_EDIT_TRANSACTION, log_success, cb_set_filter
+from functions import read_refundable_expenses, read_attached_expenses, read_recettes, update_mouvements, \
+    update_detach_transaction, update_cancel_refund
 from datetime import date
 import plotly.express as px
 import plotly.graph_objects as go
+
+st_refund_category = "refund_category"
+st_refund_category_selectbox = "selectbox_refund_category"
 
 
 def cb_edit_transaction():
@@ -161,7 +165,6 @@ def render_attach_form(session: Session, parent_label: str, parent_date_rembours
         toggle_orphans = st.toggle(label="Uniquement les orphelins", value=True)
 
     # --- 2. LECTURE ET FILTRAGE DES DONNÉES ---
-    # Colonnes strictement requises pour l'affichage
     target_columns = [Mouvement.index.name, Mouvement.organisme.name, Mouvement.description.name,
                       Mouvement.label_utilisateur.name, Mouvement.date_remboursement.name, Mouvement.mois.name,
                       Mouvement.recette.name]
@@ -216,12 +219,16 @@ def show_refund_tracker(session: Session) -> None:
     Page dédiée au suivi des remboursements et des créances de Lord Sandwich.
     Affiche une synthèse globale, un tableau interactif 'single-cell' et un module de prise de notes.
     """
+    # Filter setting
+    st.session_state[st_refund_category_selectbox] = st.session_state.global_filters['refund_filter']
+
+    # Rendering
     st.markdown("## 🎩 Suivi des Remboursements & Créances")
     st.markdown("*« Que chaque livre sterling engagée retrouve promptement le chemin de vos coffres, Milord. »*")
     st.markdown("---")
 
     # --- 1. CONTRÔLE D'AFFICHAGE (TOGGLE BUTTON) ---
-    col_toggle, _ = st.columns([2, 2])
+    col_toggle, col_cancelled, _ = st.columns([2, 2, 5])
     with col_toggle:
         include_all = st.toggle(
             "Inclure les dépenses déjà remboursées",
@@ -229,14 +236,20 @@ def show_refund_tracker(session: Session) -> None:
             help="Activez pour afficher l'historique complet, y compris les créances soldées."
         )
 
-    # --- 2. CHARGEMENT DES DONNÉES VIA LA FONCTION OPTIMISÉE ---
-    df_raw = get_refundable_expenses(session=session, included_all_refunded=include_all)
+    with col_cancelled:
+        included_cancelled = st.toggle(
+            "Inclure les remboursements abandonnés",
+            value=False,
+            help="Activez pour afficher l'historique complet, y compris les remboursements abandonnés."
+        )
 
-    if df_raw.empty:
+    # --- 2. CHARGEMENT DES DONNÉES VIA LA FONCTION OPTIMISÉE ---
+    df = read_refundable_expenses(session=session, included_all_refunded=include_all,
+                                  included_cancelled=included_cancelled)
+
+    if df.empty:
         st.info("Aucune dépense en attente de remboursement n'a été trouvée dans les registres, Milord.")
         return
-
-    df = df_raw.copy()
 
     # --- 3. CALCUL DES CHAMPS ADITIONNELS ---
     # Sécurisation des valeurs Nulles/None à 0.0 pour les calculs
@@ -251,9 +264,60 @@ def show_refund_tracker(session: Session) -> None:
     # Montant restant à rembourser : max(du - recette, 0)
     df["reste_a_rembourser"] = (df["du_by_remboursement"] - df["recette_by_remboursement"]).clip(lower=0.0)
 
+    df = df[[
+        VDepense.index.name,
+        VDepense.date_operation.name,
+        VDepense.mois.name,
+        VDepense.categorie.name,
+        VDepense.description.name,
+        VDepense.depense.name,
+        VDepense.du_by_remboursement.name,
+        VDepense.recette_by_remboursement.name,
+        "pct_rembourse_progress",
+        "reste_a_rembourser",
+        VDepense.date_remboursement.name
+    ]]
+
+    # FILTRE SUR LES TYPES DE TRANSACTION
+    if not df.empty:
+        grouped_cat = (
+            df.groupby(VDepense.categorie.name, as_index=False)[["reste_a_rembourser"]].sum().sort_values(
+                "reste_a_rembourser", ascending=False)
+        )
+        categories_list = grouped_cat[VDepense.categorie.name].to_list()
+        cat_to_reste = dict(zip(grouped_cat[VDepense.categorie.name], grouped_cat["reste_a_rembourser"]))
+    else:
+        categories_list = []
+        cat_to_reste = {}
+
+    # 3. Fonction de formatage pour l'affichage élégant
+    def format_category_label(cat):
+        if not cat:
+            return ""
+        montant = cat_to_reste.get(cat, 0.0)
+        return f"{cat} ({montant:,.2f} €)".replace(",", " ")
+
+    # 6. Le sélecteur obéissant
+    selected_category = st.selectbox(
+        "Filtrer par catégories",
+        categories_list,
+        index=None,
+        format_func=format_category_label,
+        key=st_refund_category_selectbox,
+        placeholder="Toutes les catégories...",
+        on_change=cb_set_filter, args=('refund_filter', st_refund_category_selectbox)
+    )
+
     # --- 4. MÉTRIQUES GLOBALES ---
     # Filtrage des dépenses qui attendent encore au moins une livre sterling pour les métriques de synthèse
-    df_en_attente = df[df["reste_a_rembourser"] > 0]
+    # Filter with refund category
+    if not selected_category is None:
+        df_display = df.loc[df[VDepense.categorie.name] == selected_category]
+    else:
+        df_display = df.copy()
+
+    df_en_attente = df_display[df_display["reste_a_rembourser"] > 0]
+
     total_nb_depenses = len(df_en_attente)
     total_somme_depenses = df_en_attente[VDepense.depense.name].sum()
     total_reste_du = df_en_attente["reste_a_rembourser"].sum()
@@ -278,22 +342,8 @@ def show_refund_tracker(session: Session) -> None:
     st.markdown("---")
     st.markdown("### 📋 Registre détaillé")
 
-    # --- 5. AFFICHAGE DU DATAFRAME (MODE SINGLE-CELL) ---
-    # Réorganisation et sélection des colonnes pour un rendu élégant
-    df_display = df[[
-        VDepense.index.name,
-        VDepense.date_operation.name,
-        VDepense.mois.name,
-        VDepense.categorie.name,
-        VDepense.description.name,
-        VDepense.depense.name,
-        VDepense.du_by_remboursement.name,
-        VDepense.recette_by_remboursement.name,
-        "pct_rembourse_progress",
-        "reste_a_rembourser",
-        VDepense.date_remboursement.name
-    ]]
 
+    # --- 5. AFFICHAGE DU DATAFRAME (MODE SINGLE-CELL) ---
     event = st.dataframe(
         df_display,
         column_config={
@@ -320,6 +370,8 @@ def show_refund_tracker(session: Session) -> None:
         selection_mode="single-cell"
     )
 
+
+
     # SI TRANSACTION SELECTIONNEE : OPTIONS SUPPLÉMENTAIRES
     cells = event.selection['cells']
     if cells:
@@ -334,14 +386,20 @@ def show_refund_tracker(session: Session) -> None:
         # Calcul du restant dû
         restant_du = df_display.iloc[selected_idx][VDepense.du_by_remboursement.name] - df_display.iloc[selected_idx][
             VDepense.recette_by_remboursement.name]
-        attached_transactions_df = get_attached_expenses(session, parent_label, parent_date_remboursement)
+        attached_transactions_df = read_attached_expenses(session, parent_label, parent_date_remboursement)
 
-        col_info, col_edit = st.columns([3, 1])
+        col_info, col_edit, col_cancel = st.columns([3, 1, 1])
         with col_info:
             st.info(f"Transaction {parent_label} avec date d'événement {parent_date_remboursement} sélectionnée")
 
         with col_edit:
             st.button("Edit Transaction", type='primary', on_click=cb_edit_transaction)
+
+        with col_cancel:
+            if st.button("Cancel Refund"):
+                cancel_result = update_cancel_refund(session, int(st.session_state.index_mouvement))
+                log_success(f"Refund cancelled: {cancel_result}")
+                st.rerun()
 
         # -------------------------
         # AFFICHAGE DES GRAPHIQUES
@@ -370,14 +428,10 @@ def show_refund_tracker(session: Session) -> None:
             attached_cells = attached.selection["cells"]
             if attached_cells:
                 attached_idx = attached_cells[0][0]
-                print(attached_idx)
-                transact = get_transaction(session, int(attached_transactions_df.iloc[attached_idx]["index"]))
+                index = int(attached_transactions_df.iloc[attached_idx]["index"])
                 if st.button('Détacher Transaction', type="primary"):
-                    transact.date_remboursement = None
-                    transact.label_utilisateur = transact.description
-                    session.add(transact)
-                    session.commit()
-                    log_success(f"{transact} détachée avec succès")
+                    result = update_detach_transaction(session, index)
+                    log_success(f"{result} détachée avec succès")
                     st.rerun()
 
         with tab_new:

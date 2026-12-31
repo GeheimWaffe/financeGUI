@@ -103,6 +103,9 @@ def db_get_all_postes(session: Session) -> pd.DataFrame:
 def db_create_full_salaire(session: Session, id_declarant: int, mois: date, entreprise: str,
                            df_components: pd.DataFrame) -> int:
     """Crée un nouvel en-tête Salaire et insère l'ensemble de ses lignes de composants."""
+    # Attention important ! mettre le mois au début du mois
+    mois = mois.replace(day=1)
+    # Ensuite on peut créer le salaire
     nouveau_salaire = SalaireNew(
         id_declarant=id_declarant,
         mois=mois,

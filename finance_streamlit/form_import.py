@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from datamodel import ImportJob
 from finance_streamlit.common import log_success, log_detailed_error
-from functions import check_job_access, read_import_jobs_df, save_import_job, get_comptes, read_import_jobs
+from functions import check_job_access, read_import_jobs_df, save_import_job, read_comptes, read_import_jobs
 # Simulation du module d'importation
 from imports.runner import run_bulk_import, JobExecutionResult
 
@@ -65,7 +65,7 @@ def get_logo_data_url(filename: str) -> str | None:
 
 def render_import_interface(s: Session):
     # Prérequis : récupérer la liste des comptes
-    comptes_disponibles = get_comptes(s)
+    comptes_disponibles = read_comptes(s)
     clist = [c.compte for c in comptes_disponibles]
 
     # Dictionnaire de configuration des colonnes Streamlit
